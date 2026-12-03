@@ -452,7 +452,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 4c4c2c6158d2347c3b8fdbb8665954020622fa7d2c9d74cc86fadd19095672ee
+      value: e69028882541135f698245df4ba44dc266f1eeeec670fd3a107753289a2224c0
 
   - id: rfc-0010
     path: RFC-0010-Bi-Temporal-Unit-Validity.md
