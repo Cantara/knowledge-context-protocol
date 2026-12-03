@@ -1,0 +1,7 @@
+{
+  "server_startup": "ok",
+  "reads": {
+    "hashed-doc": "refused"
+  },
+  "_note": "No manifest signature involved (unsigned, not fatal) — isolates the content_hash check. The shipped file's bytes do not match the declared sha256; must refuse to serve rather than hand an agent tampered content."
+}

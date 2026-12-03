@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "Manifest bytes were edited after signing (without re-signing); the detached EdDSA signature over the manifest no longer validates. A conformant bridge must refuse to start serving this manifest at all (RFC-0018 S4.2) rather than reach any read. Non-conformant implementations that don't check the signature at startup will report server_startup=ok here, which is the gap this fixture exists to surface."
+}

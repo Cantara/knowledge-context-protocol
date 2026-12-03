@@ -1,6 +1,13 @@
 # KCP Conformance Test Suite
 
-Shared YAML fixtures and expected outcomes for verifying that KCP parser and validator implementations produce consistent results across languages.
+Shared fixtures and expected outcomes for verifying that KCP implementations produce
+consistent results across languages, at two different layers:
+
+- **Parsing/validation** (`fixtures/level1`, `level2`, `level3`, `edge-cases`, ...): do
+  the three parsers agree on whether a given manifest is valid?
+- **Serving** (`fixtures/serving`): do the three MCP bridges agree on what they will
+  actually hand to a connected agent? This layer exists because the two questions are
+  NOT the same — see "Why a separate `serving/` layer" below.
 
 ## Structure
 
@@ -11,10 +18,15 @@ conformance/
     level2/    — adds depends_on, validated, hints, auth_scope
     level3/    — adds trust, auth.methods, compliance, delegation
     edge-cases/ — unicode IDs, empty units, path traversal, unknown versions
+    serving/   — RFC-0018/0019 signature + content_hash + NEVER_LOAD_KINDS gating
+                 at the bridges' actual read_resource/get_unit serving path
   runners/
-    java/      — standalone Java runner using KcpParser + KcpValidator
-    python/    — Python script using kcp.parser + kcp.validator
-    typescript/ — TypeScript script using bridge parser + validator
+    java/      — standalone Java runner using KcpParser + KcpValidator;
+                 serving conformance lives as a JUnit test instead (see below)
+    python/    — Python script using kcp.parser + kcp.validator, and a second
+                 script for serving conformance
+    typescript/ — TypeScript script using bridge parser + validator, and a second
+                 script for serving conformance
 ```
 
 ## Fixture format
@@ -116,3 +128,78 @@ Some edge cases have documented differences between implementations:
 - **Duplicate IDs**: TypeScript treats as error; Java/Python treat as warning
 
 These are tracked with `_note` fields in the expected JSON and the runners handle them gracefully.
+
+## Serving conformance (`fixtures/serving/`)
+
+### Why a separate `serving/` layer
+
+The level1-3/edge-cases suite above calls each language's bare `parse()`/`validate()`
+functions directly — it never reaches the actual MCP server, `read_resource`, or
+`get_unit` code path. That's a real limitation, discovered the hard way (2026-12-02):
+it already has `level2/valid-content-hash.yaml` and
+`level2/invalid-content-hash-algorithm.yaml` fixtures, but those only check that a
+`content_hash` field is *declared* correctly (right algorithm name, right shape) — not
+that the file on disk actually matches it. That's a schema-level check, not the
+serve-time, byte-level check RFC-0019 S3.3 actually requires. A bridge could pass
+every fixture in this suite at 100% forever while still handing a tampered skill's raw
+bytes straight to an agent, because the serving path is a different chokepoint this
+suite was never extended to reach. `fixtures/serving/` closes that specific blind spot.
+
+### Fixture format
+
+Each scenario is a directory under `fixtures/serving/<scenario-name>/` containing:
+
+- `knowledge.yaml` — the manifest (optionally `knowledge.yaml.sig` if signed, and
+  `trusted-keys.yaml` if the signing key should be treated as trusted)
+- one or more content files referenced by the manifest's units
+- `expected.json`:
+
+  ```json
+  {
+    "server_startup": "ok",
+    "reads": { "<unit_id>": "served" }
+  }
+  ```
+
+  `server_startup` is `"refused"` when a conformant bridge must refuse to start at all
+  (RFC-0018 S4.2 — an invalid manifest signature). `reads` is only checked when
+  `server_startup` is `"ok"`; a bridge that correctly refuses at startup has nothing
+  left to read. Each entry in `reads` is `"served"` or `"refused"`.
+
+### Running the tests
+
+TypeScript and Python expose their serving internals as importable functions, so
+those two are standalone scripts, same shape as the parser/validator runners:
+
+```bash
+# TypeScript (after building bridge/typescript, see above)
+npx tsx conformance/runners/typescript/serving_conformance_runner.ts conformance/fixtures/serving
+
+# Python
+python conformance/runners/python/serving_conformance_runner.py conformance/fixtures/serving
+```
+
+Java's `KcpServer`/`KcpContent`/`ResourceSet` are intentionally package-private (tests
+invoke handlers directly without a transport — see `KcpAttestationGatingTest`), so there
+is no public entrypoint for a standalone runner to call. Serving conformance for Java
+instead lives as a JUnit test in the same package, reading the identical shared fixtures:
+
+```bash
+cd bridge/java && mvn -q -Dtest=ServingConformanceTest test
+```
+
+### Status as of 2026-12-02 (TypeScript bridge wiring, see worktree
+`wt-kcp-bridge-render-wiring` / commit `65eb31c`)
+
+| Bridge | Result |
+|---|---|
+| TypeScript | 4/4 — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts` |
+| Java | 1/4 — baseline (don't-overblock) case only; no signature or content_hash check in `KcpContent.read` |
+| Python | 1/4 — same gap in `content.py`'s `read_resource_content` |
+
+The 3 failing scenarios for Java/Python are not bugs in this suite — they are the
+RFC-0018/0019 serving gap made visible as a reproducible number instead of a memory
+note someone has to remember to re-check. Closing them is the next scoped step whenever
+Java/Python bridge work is picked up (port the same minimal subset ported into
+`bridge/typescript/src/integrity.ts`: signature verification at server startup,
+content_hash verification and the NEVER_LOAD_KINDS gate on every content read).

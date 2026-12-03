@@ -1,0 +1,8 @@
+{
+  "server_startup": "ok",
+  "reads": {
+    "plain-doc": "served",
+    "deploy-helper-skill": "refused"
+  },
+  "_note": "No signature present at all (unsigned is not fatal). kind: skill must still be refused unconditionally (RFC-0018 S4.3a / NEVER_LOAD_KINDS) while the sibling kind:knowledge unit over the SAME file is still served — this also checks the gate isn't overbroad."
+}
