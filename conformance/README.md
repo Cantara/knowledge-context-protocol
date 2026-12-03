@@ -168,43 +168,50 @@ Each scenario is a directory under `fixtures/serving/<scenario-name>/` containin
 
 ### Running the tests
 
-TypeScript and Python expose their serving internals as importable functions, so
-those two are standalone scripts, same shape as the parser/validator runners:
+Each bridge's own test command now runs this suite as part of its normal run (see
+the three bullets under "Status" above) — `npm test` (TypeScript), `mvn test`
+(Java), `pytest tests/` (Python, after `pip install -e bridge/python[test]`).
+
+TypeScript and Python also expose their serving internals as importable functions,
+so each additionally has a standalone script, same shape as the parser/validator
+runners — useful for a quick manual check without the rest of that language's suite:
 
 ```bash
 # TypeScript (after building bridge/typescript, see above)
 npx tsx conformance/runners/typescript/serving_conformance_runner.ts conformance/fixtures/serving
 
-# Python
+# Python (after installing bridge/python's dependencies, including cryptography)
 python conformance/runners/python/serving_conformance_runner.py conformance/fixtures/serving
 ```
 
 Java's `KcpServer`/`KcpContent`/`ResourceSet` are intentionally package-private (tests
 invoke handlers directly without a transport — see `KcpAttestationGatingTest`), so there
-is no public entrypoint for a standalone runner to call. Serving conformance for Java
-instead lives as a JUnit test in the same package, reading the identical shared fixtures:
+is no public entrypoint for a standalone runner to call; `ServingConformanceTest` (run
+via `mvn test` above, or singled out with `mvn -q -Dtest=ServingConformanceTest test`)
+is Java's only way to run this suite.
 
-```bash
-cd bridge/java && mvn -q -Dtest=ServingConformanceTest test
-```
-
-### Status as of 2026-12-03 (worktree `wt-kcp-bridge-render-wiring`)
+### Status as of 2026-12-03
 
 | Bridge | Result |
 |---|---|
 | TypeScript | 4/4 — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts` |
 | Java | 4/4 — same checks ported to `KcpIntegrity.java`, wired into `KcpServer.buildResources`/the resource-read handler |
-| Python | 1/4 — baseline (don't-overblock) case only; no signature or content_hash check in `content.py`'s `read_resource_content` |
+| Python | 4/4 — same checks ported to `kcp_mcp/integrity.py`, wired into `create_server`/`read_resource_content` |
 
-Note: `ServingConformanceTest` (Java) runs as part of the default `mvn test` — unlike
-the TS/Python runners, which are standalone scripts not wired into CI, Maven's default
-`**/*Test.java` discovery picks it up automatically. That's intentional now that the
-Java bridge passes 4/4: it's a real regression gate, not just a report. It was *not*
-wired into CI as a gate until the Java checks above existed — before that it would
-have blocked every PR on a pre-existing, out-of-scope gap.
+All three bridges are now at 4/4, and all three run this suite as part of their normal
+test command — not a separate opt-in report:
 
-Python remains the one gap this suite still only reports on. Closing it is the next
-scoped step whenever Python bridge work is picked up: port the same minimal subset as
-`bridge/typescript/src/integrity.ts` / `bridge/java/.../KcpIntegrity.java` — signature
-verification at server startup, content_hash verification and the NEVER_LOAD_KINDS gate
-on every content read — into `bridge/python/kcp_mcp/content.py`.
+- TypeScript: `integrity.test.ts` + `server.test.ts` (vitest, `npm test`)
+- Java: `ServingConformanceTest` — picked up by Maven's default `**/*Test.java`
+  discovery (`mvn test`)
+- Python: `test_integrity.py` + `test_serving_conformance.py` (pytest, `pytest tests/`)
+
+None of these were wired into CI as a gate until each language's checks actually
+existed — before that it would have blocked every PR on a pre-existing, out-of-scope
+gap (this is exactly what happened when `ServingConformanceTest` landed ahead of the
+Java port and failed CI on the Java gap it correctly found).
+
+The standalone `serving_conformance_runner.ts`/`.py` scripts and the Java test class
+all read the identical shared fixtures in `fixtures/serving/` — the scripts remain
+useful for a quick manual check or for a language that hasn't closed its gap yet, but
+the pytest/JUnit/vitest test files are now each bridge's actual regression gate.

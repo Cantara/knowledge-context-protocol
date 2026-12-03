@@ -17,6 +17,9 @@ dependencies = [
     # The unbounded ">=1.0.0" let that major in silently and broke CI. Lifting the bound
     # is a migration, tracked separately.
     "mcp>=1.0.0,<2",
+    # Ed25519 signature verification for the RFC-0018 S4.2 manifest-integrity gate
+    # (integrity.py) — no Ed25519 support in the stdlib.
+    "cryptography>=41.0.0",
 ]
 
 [project.optional-dependencies]

@@ -11,17 +11,17 @@ refuse to read a unit whose content_hash doesn't match the file on disk
 Reads the SAME shared fixtures as the TypeScript and Java serving-conformance
 runners (conformance/fixtures/serving/<scenario>/{knowledge.yaml,expected.json}).
 
-As of 2026-12-03 the Python bridge (kcp_mcp/content.py) has no signature or
-content_hash verification at all, so every scenario here that expects a refusal
-is EXPECTED TO FAIL until that gap is closed — same as it was for TypeScript
-before bridge/typescript/src/integrity.ts was wired in. A failing scenario here
-is the gap made visible as a number, not a bug in this runner.
+As of 2026-12-03 the Python bridge's kcp_mcp/integrity.py ports the same checks
+as bridge/typescript/src/integrity.ts and bridge/java/.../KcpIntegrity.java, so
+this now exercises a real gate, not a known gap. Requires the `cryptography`
+and `pyyaml` packages (both are declared dependencies of kcp-mcp/kcp) for
+Ed25519 signature verification and YAML parsing.
 
 Deliberately does NOT import kcp_mcp's real __init__.py (which pulls in the
 `mcp`/`pydantic` SDK packages, not required just to exercise the pure content/
-mapper logic this runner cares about) — it registers kcp_mcp as a lightweight
-package stub in sys.modules first, then imports the two submodules it needs
-directly, so this runner has no dependency beyond kcp_mcp's own parser.
+mapper/integrity logic this runner cares about) — it registers kcp_mcp as a
+lightweight package stub in sys.modules first, then imports the submodules it
+needs directly.
 
 Usage: python serving_conformance_runner.py [fixtures-dir]
 """
@@ -54,15 +54,16 @@ def _load_kcp_mcp_stub(repo_root: Path):
         spec.loader.exec_module(module)
         return module
 
+    integrity = _load("integrity")
     mapper = _load("mapper")
     content = _load("content")
-    return mapper, content
+    return mapper, content, integrity
 
 
 _THIS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _THIS_DIR.parent.parent.parent
 _load_parser(_REPO_ROOT)
-mapper, content = _load_kcp_mcp_stub(_REPO_ROOT)
+mapper, content, integrity = _load_kcp_mcp_stub(_REPO_ROOT)
 
 from kcp import parse  # noqa: E402  (after sys.path setup above)
 
@@ -79,22 +80,26 @@ def relative_name(p: Path) -> str:
 def run_scenario(dir_path: Path) -> None:
     global passed, failed
     manifest_path = dir_path / "knowledge.yaml"
+    keys_path = dir_path / "trusted-keys.yaml"
     expected = json.loads((dir_path / "expected.json").read_text())
     failures = []
 
-    # Python bridge has no verifyManifestSignature equivalent: "startup" can only
-    # ever observe a parse error, never a signature failure. That asymmetry with
-    # TS/Java is exactly the gap this suite exists to surface, not a bug here.
-    try:
-        manifest = parse(manifest_path)
-        startup = "ok"
-    except Exception:
+    sig_status = integrity.verify_manifest_signature(manifest_path, keys_path)
+    if sig_status.tier == "failed":
         manifest = None
         startup = "refused"
+    else:
+        try:
+            manifest = parse(manifest_path)
+            startup = "ok"
+        except Exception:
+            manifest = None
+            startup = "refused"
 
     if startup != expected["server_startup"]:
         failures.append(
-            f"server_startup: expected {expected['server_startup']}, got {startup}"
+            f"server_startup: expected {expected['server_startup']}, got {startup} "
+            f"(signature tier: {sig_status.tier})"
         )
 
     if startup == "ok" and expected["server_startup"] == "ok":
@@ -106,7 +111,7 @@ def run_scenario(dir_path: Path) -> None:
                 continue
             mime = mapper.resolve_mime(unit)
             try:
-                content.read_resource_content(dir_path, unit.path, mime)
+                content.read_resource_content(dir_path, unit, mime)
                 outcome = "served"
             except Exception:
                 outcome = "refused"
