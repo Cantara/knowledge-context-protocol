@@ -21,6 +21,8 @@ import java.util.concurrent.CountDownLatch;
  *   --agent-only              Only expose units with audience: [agent]
  *   --sub-manifests path ...  Additional manifests to merge
  *   --commands-dir path       Load kcp-commands manifests (enables get_command_syntax tool)
+ *   --keys-path path          Trusted-keys allowlist for manifest signature verification
+ *                             (RFC-0018 §4.2); default: ~/.kcp/trusted-keys.yaml
  *   --no-warnings             Suppress KCP validation warnings
  *
  * Static Generation Options:
@@ -51,6 +53,7 @@ public class KcpMcpCli {
         int          maxChars              = 0;
         Path         commandsDir           = null;
         List<Path>   subManifests          = new ArrayList<>();
+        Path         keysPath              = KcpIntegrity.DEFAULT_KEYS_PATH;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -65,6 +68,7 @@ public class KcpMcpCli {
                 case "--split-by"               -> { if (i + 1 < args.length) splitBy = args[++i]; }
                 case "--max-chars"              -> { if (i + 1 < args.length) maxChars = Integer.parseInt(args[++i]); }
                 case "--commands-dir"           -> { if (i + 1 < args.length) commandsDir = Path.of(args[++i]); }
+                case "--keys-path"               -> { if (i + 1 < args.length) keysPath = Path.of(args[++i]); }
                 case "--sub-manifests"          -> {
                     // Consume subsequent non-flag arguments as sub-manifest paths
                     while (i + 1 < args.length && !args[i + 1].startsWith("-")) {
@@ -174,7 +178,7 @@ public class KcpMcpCli {
         McpSyncServer server;
         try {
             server = KcpServer.createServer(
-                manifestPath, transport, agentOnly, warnOnValidation, subManifests, commandManifests);
+                manifestPath, transport, agentOnly, warnOnValidation, subManifests, commandManifests, keysPath);
         } catch (Exception e) {
             System.err.println("[kcp-mcp] Startup error: " + e.getMessage());
             System.exit(1);
@@ -220,6 +224,8 @@ public class KcpMcpCli {
               --agent-only              Only expose units with audience: [agent]
               --sub-manifests path ...  Additional manifests to merge
               --commands-dir <path>     Load kcp-commands manifests (enables get_command_syntax tool)
+              --keys-path <path>        Trusted-keys allowlist for manifest signature verification
+                                        (RFC-0018 §4.2); default: ~/.kcp/trusted-keys.yaml
               --no-warnings             Suppress KCP validation warnings
 
             Static Generation Options:

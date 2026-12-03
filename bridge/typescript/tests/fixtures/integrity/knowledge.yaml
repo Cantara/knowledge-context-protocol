@@ -1,0 +1,35 @@
+kcp_version: "0.6"
+project: integrity-test
+version: 1.0.0
+updated: "2026-12-02"
+language: en
+license: "Apache-2.0"
+indexing: open
+
+units:
+  - id: plain-doc
+    path: skill/deploy.md
+    intent: "A plain knowledge unit with no content_hash."
+    scope: global
+    audience: [human, agent]
+    triggers: [plain]
+    kind: knowledge
+
+  - id: hashed-doc
+    path: skill/deploy.md
+    intent: "A knowledge unit with a correct content_hash."
+    scope: global
+    audience: [human, agent]
+    triggers: [hashed]
+    kind: knowledge
+    content_hash:
+      algorithm: sha256
+      value: "2d3a655f10aa3fbe5b71fa8052b09a4ee49bfe8211a9b40c22b85b9a3554e2c4"
+
+  - id: deploy-helper-skill
+    path: skill/deploy.md
+    intent: "A kind: skill unit — never load-eligible per RFC-0018 §4.3a."
+    scope: global
+    audience: [agent]
+    triggers: [deploy]
+    kind: skill

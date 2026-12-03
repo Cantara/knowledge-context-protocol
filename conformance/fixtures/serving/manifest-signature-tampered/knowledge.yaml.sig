@@ -1,0 +1,1 @@
+{"key_id":"conformance-key-1","algorithm":"EdDSA","public_key":"MCowBQYDK2VwAyEAOrNgoqFTklCvyJ/rtqHxZ0zqhRHIWcxP2W+gHKTgO78=","signature":"FJlSyU42pT2mePPOy35LDMC3I86T61I9EzAomwl3Az6tU8f845aW4SMhUbd7AL5lG+aYcJ3IYQZh6grsLEWiBQ=="}

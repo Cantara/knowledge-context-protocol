@@ -1,0 +1,19 @@
+kcp_version: "0.6"
+project: conformance-serving-content-hash-mismatch
+version: 1.0.0
+updated: "2026-12-03"
+language: en
+license: "Apache-2.0"
+indexing: open
+
+units:
+  - id: hashed-doc
+    path: doc.md
+    intent: "A knowledge unit whose declared content_hash no longer matches the file on disk (manifest-relocation / content-swap signal, RFC-0019 S3.3)."
+    scope: global
+    audience: [human, agent]
+    triggers: [hashed]
+    kind: knowledge
+    content_hash:
+      algorithm: sha256
+      value: "b043770bbc4836da8bc483b4695cea2181815f0d0b2ac18d3324255344b51143"

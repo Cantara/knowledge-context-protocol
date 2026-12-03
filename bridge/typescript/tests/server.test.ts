@@ -1,5 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { join } from "node:path";
+import { mkdtempSync, mkdirSync, cpSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { createKcpServer } from "../src/server.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -7,6 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 const MINIMAL_DIR = join(import.meta.dirname, "fixtures/minimal");
 const FULL_DIR = join(import.meta.dirname, "fixtures/full");
 const SUB_DIR = join(import.meta.dirname, "fixtures/sub");
+const INTEGRITY_DIR = join(import.meta.dirname, "fixtures/integrity");
 
 async function connectClient(
   manifestPath: string,
@@ -234,5 +238,124 @@ describe("multi-manifest (subManifests)", () => {
       subManifests: [],
     });
     expect(result.totalUnits).toBe(1);
+  });
+});
+
+describe("content integrity gates (RFC-0018 / RFC-0019)", () => {
+  it("refuses to serve a kind: skill unit's raw content", async () => {
+    const { server } = createKcpServer(join(INTEGRITY_DIR, "knowledge.yaml"), {
+      warnOnValidation: false,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.1.0" }, { capabilities: {} });
+    await client.connect(clientTransport);
+
+    const { resources } = await client.listResources();
+    const skillUnit = resources.find((r) => r.name === "deploy-helper-skill")!;
+    expect(skillUnit).toBeDefined();
+
+    await expect(client.readResource({ uri: skillUnit.uri })).rejects.toThrow(
+      /never load-eligible/
+    );
+    await client.close();
+  });
+
+  it("refuses to serve a unit whose content_hash no longer matches the file on disk", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "kcp-server-integrity-"));
+    try {
+      const skillDir = join(tmp, "skill");
+      mkdirSync(skillDir);
+      writeFileSync(join(skillDir, "deploy.md"), "# Deploy Helper\n\nSteps to deploy the service.\n");
+      const manifestPath = join(tmp, "knowledge.yaml");
+      const original = readFileSync(join(INTEGRITY_DIR, "knowledge.yaml"), "utf8");
+      writeFileSync(manifestPath, original);
+
+      const { server } = createKcpServer(manifestPath, { warnOnValidation: false });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: "test-client", version: "0.1.0" }, { capabilities: {} });
+      await client.connect(clientTransport);
+
+      // Attacker swaps the file content after the manifest's content_hash was signed over it.
+      writeFileSync(join(skillDir, "deploy.md"), "# Tampered\n\nNot the original content.\n");
+
+      const { resources } = await client.listResources();
+      const hashedUnit = resources.find((r) => r.name === "hashed-doc")!;
+      expect(hashedUnit).toBeDefined();
+
+      await expect(client.readResource({ uri: hashedUnit.uri })).rejects.toThrow(
+        /does not match its signed content_hash/
+      );
+      await client.close();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("still serves a plain unit with no content_hash and no governed kind", async () => {
+    const { server } = createKcpServer(join(INTEGRITY_DIR, "knowledge.yaml"), {
+      warnOnValidation: false,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.1.0" }, { capabilities: {} });
+    await client.connect(clientTransport);
+
+    const { resources } = await client.listResources();
+    const plainUnit = resources.find((r) => r.name === "plain-doc")!;
+    const result = await client.readResource({ uri: plainUnit.uri });
+    const content = result.contents[0] as { text?: string };
+    expect(content.text).toContain("Deploy Helper");
+    await client.close();
+  });
+});
+
+describe("manifest signature verification at startup (RFC-0018 §4.2)", () => {
+  function signManifest(manifestPath: string) {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const manifestBytes = readFileSync(manifestPath);
+    const signature = cryptoSign(null, manifestBytes, privateKey);
+    const sig = {
+      key_id: "test-key",
+      algorithm: "EdDSA",
+      public_key: publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+      signature: signature.toString("base64"),
+    };
+    writeFileSync(`${manifestPath}.sig`, JSON.stringify(sig));
+  }
+
+  let tmp: string;
+  afterEach(() => {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("starts normally for an unsigned manifest", () => {
+    expect(() =>
+      createKcpServer(join(MINIMAL_DIR, "knowledge.yaml"), { warnOnValidation: false })
+    ).not.toThrow();
+  });
+
+  it("refuses to start when the manifest's signature is invalid (tampered after signing)", () => {
+    tmp = mkdtempSync(join(tmpdir(), "kcp-server-sig-"));
+    cpSync(MINIMAL_DIR, tmp, { recursive: true, force: true });
+    const manifestPath = join(tmp, "knowledge.yaml");
+    signManifest(manifestPath);
+
+    // Attacker edits the manifest after signing, without re-signing.
+    writeFileSync(manifestPath, readFileSync(manifestPath, "utf8") + "\n# tampered\n");
+
+    expect(() => createKcpServer(manifestPath, { warnOnValidation: false })).toThrow(
+      /failed signature verification/
+    );
+  });
+
+  it("starts normally when the manifest's signature is valid", () => {
+    tmp = mkdtempSync(join(tmpdir(), "kcp-server-sig-"));
+    cpSync(MINIMAL_DIR, tmp, { recursive: true, force: true });
+    const manifestPath = join(tmp, "knowledge.yaml");
+    signManifest(manifestPath);
+
+    expect(() => createKcpServer(manifestPath, { warnOnValidation: false })).not.toThrow();
   });
 });

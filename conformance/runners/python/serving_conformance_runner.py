@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""KCP Serving Conformance Runner — Python implementation.
+
+Unlike conformance_runner.py (which checks that the three bridges' PARSERS agree
+on manifest validity), this runner checks that the bridge's SERVING path agrees
+on what content it will actually hand to a connected agent: does it refuse to
+start for a manifest with an invalid signature (RFC-0018 S4.2), and does it
+refuse to read a unit whose content_hash doesn't match the file on disk
+(RFC-0019 S3.3) or whose kind is in NEVER_LOAD_KINDS (RFC-0018 S4.3a)?
+
+Reads the SAME shared fixtures as the TypeScript and Java serving-conformance
+runners (conformance/fixtures/serving/<scenario>/{knowledge.yaml,expected.json}).
+
+As of 2026-12-03 the Python bridge (kcp_mcp/content.py) has no signature or
+content_hash verification at all, so every scenario here that expects a refusal
+is EXPECTED TO FAIL until that gap is closed — same as it was for TypeScript
+before bridge/typescript/src/integrity.ts was wired in. A failing scenario here
+is the gap made visible as a number, not a bug in this runner.
+
+Deliberately does NOT import kcp_mcp's real __init__.py (which pulls in the
+`mcp`/`pydantic` SDK packages, not required just to exercise the pure content/
+mapper logic this runner cares about) — it registers kcp_mcp as a lightweight
+package stub in sys.modules first, then imports the two submodules it needs
+directly, so this runner has no dependency beyond kcp_mcp's own parser.
+
+Usage: python serving_conformance_runner.py [fixtures-dir]
+"""
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+
+def _load_parser(repo_root: Path) -> None:
+    parser_dir = repo_root / "parsers" / "python"
+    if parser_dir.is_dir():
+        sys.path.insert(0, str(parser_dir))
+
+
+def _load_kcp_mcp_stub(repo_root: Path):
+    """Import kcp_mcp.mapper and kcp_mcp.content without running kcp_mcp/__init__.py."""
+    bridge_dir = repo_root / "bridge" / "python"
+    pkg_dir = bridge_dir / "kcp_mcp"
+
+    stub = types.ModuleType("kcp_mcp")
+    stub.__path__ = [str(pkg_dir)]
+    sys.modules["kcp_mcp"] = stub
+
+    def _load(name: str):
+        spec = importlib.util.spec_from_file_location(f"kcp_mcp.{name}", pkg_dir / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[f"kcp_mcp.{name}"] = module
+        spec.loader.exec_module(module)
+        return module
+
+    mapper = _load("mapper")
+    content = _load("content")
+    return mapper, content
+
+
+_THIS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _THIS_DIR.parent.parent.parent
+_load_parser(_REPO_ROOT)
+mapper, content = _load_kcp_mcp_stub(_REPO_ROOT)
+
+from kcp import parse  # noqa: E402  (after sys.path setup above)
+
+passed = 0
+failed = 0
+
+
+def relative_name(p: Path) -> str:
+    s = str(p)
+    idx = s.find("fixtures/")
+    return s[idx:] if idx >= 0 else s
+
+
+def run_scenario(dir_path: Path) -> None:
+    global passed, failed
+    manifest_path = dir_path / "knowledge.yaml"
+    expected = json.loads((dir_path / "expected.json").read_text())
+    failures = []
+
+    # Python bridge has no verifyManifestSignature equivalent: "startup" can only
+    # ever observe a parse error, never a signature failure. That asymmetry with
+    # TS/Java is exactly the gap this suite exists to surface, not a bug here.
+    try:
+        manifest = parse(manifest_path)
+        startup = "ok"
+    except Exception:
+        manifest = None
+        startup = "refused"
+
+    if startup != expected["server_startup"]:
+        failures.append(
+            f"server_startup: expected {expected['server_startup']}, got {startup}"
+        )
+
+    if startup == "ok" and expected["server_startup"] == "ok":
+        units_by_id = {u.id: u for u in manifest.units}
+        for unit_id, want in expected.get("reads", {}).items():
+            unit = units_by_id.get(unit_id)
+            if unit is None:
+                failures.append(f"reads[{unit_id}]: no such unit in manifest")
+                continue
+            mime = mapper.resolve_mime(unit)
+            try:
+                content.read_resource_content(dir_path, unit.path, mime)
+                outcome = "served"
+            except Exception:
+                outcome = "refused"
+            if outcome != want:
+                failures.append(f"reads[{unit_id}]: expected {want}, got {outcome}")
+
+    label = relative_name(dir_path)
+    if not failures:
+        print(f"  PASS  {label}")
+        passed += 1
+    else:
+        print(f"  FAIL  {label}")
+        for f in failures:
+            print(f"        - {f}")
+        failed += 1
+
+
+def main() -> int:
+    fixtures_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("conformance/fixtures/serving")
+    if not fixtures_dir.is_dir():
+        fixtures_dir = Path("fixtures/serving")
+    if not fixtures_dir.is_dir():
+        print(f"Fixtures directory not found: {fixtures_dir.resolve()}", file=sys.stderr)
+        return 1
+
+    print("KCP Serving Conformance Runner (Python)")
+    print(f"Fixtures: {fixtures_dir.resolve()}")
+    print("=" * 40)
+
+    for scenario_dir in sorted(p for p in fixtures_dir.iterdir() if p.is_dir()):
+        if (scenario_dir / "expected.json").exists():
+            run_scenario(scenario_dir)
+
+    print("=" * 40)
+    print(f"Results: {passed} passed, {failed} failed")
+    return 1 if failed > 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

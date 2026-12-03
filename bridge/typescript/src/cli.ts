@@ -23,6 +23,8 @@ MCP Server Options:
                             Example: "fragments/*/knowledge.yaml"
   --commands-dir <path>     Load kcp-commands YAML manifests from this directory.
                             Enables the get_command_syntax tool.
+  --keys-path <path>        Trusted-keys allowlist for signature verification
+                            (RFC-0018 §4.2). Default: ~/.kcp/trusted-keys.yaml
   --transport <type>        Transport: stdio (default) or http
   --port <number>           Port for HTTP transport (default: 8000)
   --no-warnings             Suppress KCP validation warnings
@@ -98,6 +100,7 @@ async function main(): Promise<void> {
       "agent-only": { type: "boolean", default: false },
       "sub-manifests": { type: "string" },
       "commands-dir": { type: "string" },
+      "keys-path": { type: "string" },
       transport: { type: "string", default: "stdio" },
       port: { type: "string", default: "8000" },
       "no-warnings": { type: "boolean", default: false },
@@ -229,6 +232,7 @@ async function main(): Promise<void> {
       warnOnValidation: !(values["no-warnings"] as boolean),
       subManifests: subManifestPaths,
       commandManifests,
+      keysPath: values["keys-path"] as string | undefined,
     });
   } catch (err) {
     process.stderr.write(

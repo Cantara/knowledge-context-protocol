@@ -1,0 +1,7 @@
+{
+  "server_startup": "ok",
+  "reads": {
+    "hashed-doc": "served"
+  },
+  "_note": "Baseline: validly signed manifest, content_hash matches file on disk. Nothing should be refused."
+}

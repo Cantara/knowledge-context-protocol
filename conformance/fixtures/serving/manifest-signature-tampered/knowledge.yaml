@@ -1,0 +1,19 @@
+kcp_version: "0.6"
+project: conformance-serving-manifest-tampered
+version: 1.0.0
+updated: "2026-12-03"
+language: en
+license: "Apache-2.0"
+indexing: open
+
+units:
+  - id: hashed-doc
+    path: doc.md
+    intent: "Manifest is signed, then its content_hash field is edited after signing without re-signing."
+    scope: global
+    audience: [human, agent]
+    triggers: [hashed]
+    kind: knowledge
+    content_hash:
+      algorithm: sha256
+      value: "0000000000000000000000000000000000000000000000000000000000000000"

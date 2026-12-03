@@ -1,0 +1,24 @@
+kcp_version: "0.6"
+project: conformance-serving-governed-kind
+version: 1.0.0
+updated: "2026-12-03"
+language: en
+license: "Apache-2.0"
+indexing: open
+
+units:
+  - id: plain-doc
+    path: deploy.md
+    intent: "An ordinary knowledge unit — must still be served normally."
+    scope: global
+    audience: [human, agent]
+    triggers: [plain]
+    kind: knowledge
+
+  - id: deploy-helper-skill
+    path: deploy.md
+    intent: "A kind: skill unit — never load-eligible per RFC-0018 S4.3a, unconditionally, with no manifest signature involved."
+    scope: global
+    audience: [agent]
+    triggers: [deploy]
+    kind: skill

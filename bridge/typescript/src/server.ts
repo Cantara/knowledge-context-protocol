@@ -24,6 +24,7 @@ import {
   type McpResourceMeta,
 } from "./mapper.js";
 import { readUnitContent } from "./content.js";
+import { DEFAULT_KEYS_PATH, verifyManifestSignature } from "./integrity.js";
 import type { KnowledgeManifest, KnowledgeUnit, Temporal } from "./model.js";
 import type { CommandManifest } from "./commands.js";
 import { formatSyntaxBlock, lookupCommand } from "./commands.js";
@@ -35,6 +36,8 @@ export interface KcpServerOptions {
   subManifests?: string[];
   /** Loaded command manifests map (from --commands-dir). If provided, enables get_command_syntax tool. */
   commandManifests?: Map<string, CommandManifest>;
+  /** Trusted-keys allowlist for signature verification (RFC-0018 §4.2). Defaults to ~/.kcp/trusted-keys.yaml. */
+  keysPath?: string;
 }
 
 export interface KcpMcpServer {
@@ -235,11 +238,30 @@ export function createKcpServer(
     warnOnValidation = true,
     subManifests = [],
     commandManifests,
+    keysPath = DEFAULT_KEYS_PATH,
   } = options;
 
   // ── Primary manifest ─────────────────────────────────────────────────────
   const resolvedPath = resolve(manifestPath);
   const primaryDir = dirname(resolvedPath);
+
+  // RFC-0018 §4.2: a `<manifest>.sig` that fails to verify is fail-closed —
+  // `kcp render` emits nothing for a `failed`-tier manifest (exit 2), and so
+  // does this server: it never starts, rather than silently serving content
+  // a tampered or forged signature no longer vouches for. An absent `.sig`
+  // (unsigned) or a signature from a key outside the allowlist (known) are
+  // not errors — they match render.ts's own defaults absent origin pinning,
+  // which this bridge does not implement (see integrity.ts header).
+  const manifestTrust = verifyManifestSignature(resolvedPath, keysPath);
+  if (manifestTrust.tier === "failed") {
+    throw new Error(
+      `Manifest ${resolvedPath} failed signature verification: ${manifestTrust.reason} ` +
+        `(RFC-0018 §4.2) — refusing to serve any unit from it`
+    );
+  }
+  if (warnOnValidation && manifestTrust.tier === "unsigned") {
+    process.stderr.write(`  [kcp-mcp] warning: manifest ${resolvedPath} is unsigned (RFC-0018)\n`);
+  }
 
   const manifest = parseFile(resolvedPath);
   const result = validate(manifest, primaryDir);
