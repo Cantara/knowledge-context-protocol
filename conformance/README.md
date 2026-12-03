@@ -188,18 +188,23 @@ instead lives as a JUnit test in the same package, reading the identical shared 
 cd bridge/java && mvn -q -Dtest=ServingConformanceTest test
 ```
 
-### Status as of 2026-12-02 (TypeScript bridge wiring, see worktree
-`wt-kcp-bridge-render-wiring` / commit `65eb31c`)
+### Status as of 2026-12-03 (worktree `wt-kcp-bridge-render-wiring`)
 
 | Bridge | Result |
 |---|---|
 | TypeScript | 4/4 — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts` |
-| Java | 1/4 — baseline (don't-overblock) case only; no signature or content_hash check in `KcpContent.read` |
-| Python | 1/4 — same gap in `content.py`'s `read_resource_content` |
+| Java | 4/4 — same checks ported to `KcpIntegrity.java`, wired into `KcpServer.buildResources`/the resource-read handler |
+| Python | 1/4 — baseline (don't-overblock) case only; no signature or content_hash check in `content.py`'s `read_resource_content` |
 
-The 3 failing scenarios for Java/Python are not bugs in this suite — they are the
-RFC-0018/0019 serving gap made visible as a reproducible number instead of a memory
-note someone has to remember to re-check. Closing them is the next scoped step whenever
-Java/Python bridge work is picked up (port the same minimal subset ported into
-`bridge/typescript/src/integrity.ts`: signature verification at server startup,
-content_hash verification and the NEVER_LOAD_KINDS gate on every content read).
+Note: `ServingConformanceTest` (Java) runs as part of the default `mvn test` — unlike
+the TS/Python runners, which are standalone scripts not wired into CI, Maven's default
+`**/*Test.java` discovery picks it up automatically. That's intentional now that the
+Java bridge passes 4/4: it's a real regression gate, not just a report. It was *not*
+wired into CI as a gate until the Java checks above existed — before that it would
+have blocked every PR on a pre-existing, out-of-scope gap.
+
+Python remains the one gap this suite still only reports on. Closing it is the next
+scoped step whenever Python bridge work is picked up: port the same minimal subset as
+`bridge/typescript/src/integrity.ts` / `bridge/java/.../KcpIntegrity.java` — signature
+verification at server startup, content_hash verification and the NEVER_LOAD_KINDS gate
+on every content read — into `bridge/python/kcp_mcp/content.py`.

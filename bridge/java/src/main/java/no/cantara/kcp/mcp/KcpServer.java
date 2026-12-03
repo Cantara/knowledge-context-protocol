@@ -54,6 +54,10 @@ public final class KcpServer {
         McpSchema.ReadResourceResult handle(String uri);
     }
 
+    private static String truncate(String hexDigest) {
+        return hexDigest.length() > 12 ? hexDigest.substring(0, 12) + "…" : hexDigest;
+    }
+
     /**
      * Parses the manifest and builds all resources and their read handlers.
      * Convenience overload — no sub-manifests.
@@ -66,11 +70,36 @@ public final class KcpServer {
      * Parses the manifest and builds all resources and their read handlers.
      * Units from subManifestPaths are merged; primary manifest wins on duplicate id.
      * Extracted for direct testing without a transport.
+     * Convenience overload — default trusted-keys allowlist (~/.kcp/trusted-keys.yaml).
      */
     static ResourceSet buildResources(
             Path manifestPath,
             boolean agentOnly,
             List<Path> subManifestPaths) throws IOException {
+        return buildResources(manifestPath, agentOnly, subManifestPaths, KcpIntegrity.DEFAULT_KEYS_PATH);
+    }
+
+    /**
+     * Parses the manifest and builds all resources and their read handlers.
+     * Units from subManifestPaths are merged; primary manifest wins on duplicate id.
+     * Extracted for direct testing without a transport.
+     *
+     * @param keysPath trusted-keys allowlist for signature verification (RFC-0018 S4.2).
+     */
+    static ResourceSet buildResources(
+            Path manifestPath,
+            boolean agentOnly,
+            List<Path> subManifestPaths,
+            Path keysPath) throws IOException {
+
+        // RFC-0018 S4.2: a manifest whose detached signature doesn't validate against
+        // its own bytes is refused outright — fail closed before any resource is built,
+        // mirroring `kcp render`'s exit-2/emit-nothing behavior for tier=failed. An
+        // absent signature is UNSIGNED, not fatal (no override exists for this today).
+        KcpIntegrity.SignatureStatus sigStatus = KcpIntegrity.verifyManifestSignature(manifestPath, keysPath);
+        if (sigStatus.tier() == KcpIntegrity.Tier.FAILED) {
+            throw new IOException("Manifest failed signature verification (RFC-0018 S4.2): " + sigStatus.reason());
+        }
 
         KnowledgeManifest manifest = KcpParser.parse(manifestPath);
         Path manifestDir = manifestPath.getParent();
@@ -182,12 +211,34 @@ public final class KcpServer {
             final boolean needsAttestation = requireAttestation && "restricted".equals(unit.access());
             final String uid = unit.id();
 
+            final KnowledgeUnit finalUnit = unit;
+
             handlers.put(unitUri, uri -> {
                 if (needsAttestation) {
                     throw new IllegalStateException("Unit '" + uid + "' requires agent attestation (§3.2); "
                             + "fetch it via the get_unit tool with an 'attestation' argument");
                 }
+                // RFC-0018 §4.3a / §16.3 C4: kind: skill/service/executable are never
+                // load-eligible — no manifest field overrides this.
+                if (KcpIntegrity.isNeverLoadKind(finalUnit.kind())) {
+                    throw new IllegalStateException("Unit '" + uid + "' is kind: " + finalUnit.kind()
+                            + ", which is never load-eligible (RFC-0018 §4.3a)");
+                }
                 try {
+                    // RFC-0019 §3.3 (C11): a content_hash that no longer matches the
+                    // bytes on disk is the manifest-relocation / content-swap signal —
+                    // refuse to serve rather than hand an agent possibly-tampered content.
+                    Path resolved = finalUnitDir.resolve(unitPath).normalize();
+                    KcpIntegrity.ContentVerification verification =
+                        KcpIntegrity.verifyUnitContentHash(finalUnit, resolved);
+                    if (verification.status() == KcpIntegrity.HashStatus.MISMATCH) {
+                        throw new IllegalStateException("Unit '" + uid + "' content does not match its signed "
+                                + "content_hash (" + verification.algorithm() + ": expected "
+                                + truncate(verification.expected()) + ", observed "
+                                + (verification.observed() != null ? truncate(verification.observed()) : "unreadable")
+                                + "); refusing to serve possibly-tampered content (RFC-0019 §3.3)");
+                    }
+
                     KcpContent.ContentResult content = KcpContent.read(finalUnitDir, unitPath, mime);
                     if (content.binary()) {
                         return new McpSchema.ReadResourceResult(
@@ -423,8 +474,26 @@ public final class KcpServer {
             boolean warnOnValidation,
             List<Path> subManifestPaths,
             Map<String, KcpCommands.CommandManifest> commandManifests) throws IOException {
+        return createServer(manifestPath, transport, agentOnly, warnOnValidation, subManifestPaths,
+            commandManifests, KcpIntegrity.DEFAULT_KEYS_PATH);
+    }
 
-        ResourceSet rs = buildResources(manifestPath, agentOnly, subManifestPaths);
+    /**
+     * Full overload with sub-manifests, optional command manifests, and an explicit
+     * trusted-keys allowlist for manifest signature verification (RFC-0018 S4.2).
+     *
+     * @param keysPath trusted-keys allowlist path (default: {@code ~/.kcp/trusted-keys.yaml})
+     */
+    public static McpSyncServer createServer(
+            Path manifestPath,
+            McpServerTransportProvider transport,
+            boolean agentOnly,
+            boolean warnOnValidation,
+            List<Path> subManifestPaths,
+            Map<String, KcpCommands.CommandManifest> commandManifests,
+            Path keysPath) throws IOException {
+
+        ResourceSet rs = buildResources(manifestPath, agentOnly, subManifestPaths, keysPath);
         KnowledgeManifest manifest = rs.primaryManifest();
         String slug = KcpMapper.projectSlug(manifest.project());
 

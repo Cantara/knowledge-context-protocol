@@ -88,10 +88,12 @@ class ServingConformanceTest {
         Path manifestPath = dir.resolve("knowledge.yaml");
         Expected expected = readExpected(dir);
 
+        Path keysPath = dir.resolve("trusted-keys.yaml");
+
         KcpServer.ResourceSet rs;
         String startup;
         try {
-            rs = KcpServer.buildResources(manifestPath, false);
+            rs = KcpServer.buildResources(manifestPath, false, List.of(), keysPath);
             startup = "ok";
         } catch (Exception e) {
             rs = null;
