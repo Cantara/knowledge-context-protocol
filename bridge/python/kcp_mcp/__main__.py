@@ -79,6 +79,15 @@ def main() -> None:
         metavar="DIR",
         help="Directory of kcp-commands YAML files (enables get_command_syntax tool)",
     )
+    parser.add_argument(
+        "--keys-path",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Trusted-keys allowlist for manifest signature verification "
+            "(RFC-0018 S4.2); default: ~/.kcp/trusted-keys.yaml"
+        ),
+    )
     args = parser.parse_args()
 
     manifest_path = Path(args.manifest)
@@ -95,9 +104,11 @@ def main() -> None:
         else:
             sub_manifest_paths.append(Path(pattern))
 
+    from .integrity import DEFAULT_KEYS_PATH
     from .server import create_server
 
     commands_dir = Path(args.commands_dir) if args.commands_dir else None
+    keys_path = Path(args.keys_path) if args.keys_path else DEFAULT_KEYS_PATH
 
     try:
         server = create_server(
@@ -106,6 +117,7 @@ def main() -> None:
             warn_on_validation=not args.no_warnings,
             sub_manifests=sub_manifest_paths,
             commands_dir=commands_dir,
+            keys_path=keys_path,
         )
     except Exception as e:
         sys.stderr.write(f"Error: {e}\n")

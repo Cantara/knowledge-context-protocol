@@ -35,7 +35,14 @@ from .commands import (
     load_command_manifests,
     lookup_command,
 )
-from .content import PathTraversalError, ResourceNotFoundError, read_resource_content
+from .content import (
+    ContentHashMismatchError,
+    NeverLoadKindError,
+    PathTraversalError,
+    ResourceNotFoundError,
+    read_resource_content,
+)
+from .integrity import DEFAULT_KEYS_PATH, verify_manifest_signature
 from .mapper import (
     build_manifest_json,
     manifest_resource_dict,
@@ -72,6 +79,7 @@ def create_server(
     warn_on_validation: bool = True,
     sub_manifests: list[Path] | None = None,
     commands_dir: Path | None = None,
+    keys_path: Path = DEFAULT_KEYS_PATH,
 ) -> Server:
     """
     Parse knowledge.yaml and return a configured MCP Server.
@@ -82,9 +90,19 @@ def create_server(
         warn_on_validation: Log validation warnings to stderr
         sub_manifests:      Additional manifest paths whose units merge into the primary namespace
         commands_dir:       Directory of kcp-commands YAML files (enables get_command_syntax tool)
+        keys_path:          Trusted-keys allowlist for signature verification (RFC-0018 S4.2).
+                             Defaults to ~/.kcp/trusted-keys.yaml.
     """
     if sub_manifests is None:
         sub_manifests = []
+
+    # RFC-0018 S4.2: a manifest whose detached signature doesn't validate against its
+    # own bytes is refused outright — fail closed before anything is parsed, mirroring
+    # `kcp render`'s exit-2/emit-nothing behavior for tier=failed. An absent signature
+    # is "unsigned", not fatal (no override mechanism exists for this today).
+    sig_status = verify_manifest_signature(manifest_path, keys_path)
+    if sig_status.tier == "failed":
+        raise ValueError(f"Manifest failed signature verification (RFC-0018 S4.2): {sig_status.reason}")
 
     manifest: KnowledgeManifest = parse(manifest_path)
     manifest_dir = manifest_path.parent
@@ -228,10 +246,14 @@ def create_server(
             )
         mime = resolve_mime(unit)
         try:
-            content, is_binary = read_resource_content(unit_dir, unit.path, mime)
+            content, is_binary = read_resource_content(unit_dir, unit, mime)
         except ResourceNotFoundError as e:
             raise ValueError(str(e)) from e
         except PathTraversalError as e:
+            raise ValueError(str(e)) from e
+        except NeverLoadKindError as e:
+            raise ValueError(str(e)) from e
+        except ContentHashMismatchError as e:
             raise ValueError(str(e)) from e
 
         if is_binary:
@@ -717,8 +739,8 @@ def _handle_get_unit(
         }))]
     mime = resolve_mime(unit)
     try:
-        content, is_binary = read_resource_content(unit_dir, unit.path, mime)
-    except (ResourceNotFoundError, PathTraversalError) as e:
+        content, is_binary = read_resource_content(unit_dir, unit, mime)
+    except (ResourceNotFoundError, PathTraversalError, NeverLoadKindError, ContentHashMismatchError) as e:
         return [TextContent(type="text", text=f"Error reading unit: {e}")]
 
     # §4.2a (v0.26): when the lookup resolved through an alias, lead with a metadata block
