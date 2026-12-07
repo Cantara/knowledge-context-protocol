@@ -57,9 +57,30 @@ interface RenderSchemaFile {
   provenance: { fields: string[] };
   agent_requirements: { fields: string[] };
 }
-const _rs = JSON.parse(
-  readFileSync(new URL("../schema/render-schema.json", import.meta.url), "utf8")
-) as RenderSchemaFile;
+// Where the schema lives depends on how the CLI was installed: the npm package and a
+// source build have it at ../schema (relative to dist/); a standalone bundle
+// (`npm run bundle`) has it in schema/ beside the bundle; a copy in ~/.kcp/schema is
+// the fallback for the single-file installer. A missing file gets a clear message
+// instead of a bare ENOENT on a path in the user's home folder.
+function loadRenderSchema(): RenderSchemaFile {
+  const candidates = [
+    new URL("../schema/render-schema.json", import.meta.url),
+    new URL("./schema/render-schema.json", import.meta.url),
+    join(homedir(), ".kcp", "schema", "render-schema.json"),
+  ];
+  for (const c of candidates) {
+    try {
+      return JSON.parse(readFileSync(c, "utf8")) as RenderSchemaFile;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  }
+  throw new Error(
+    "render-schema.json not found next to this kcp install. Reinstall with " +
+      "`npm install -g @cantara.no/kcp`, or copy schema/render-schema.json to ~/.kcp/schema/."
+  );
+}
+const _rs = loadRenderSchema();
 
 const TOP_SCALAR_FIELDS = _rs.top_scalars;
 const UNIT_FIELDS = _rs.unit.fields;

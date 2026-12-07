@@ -270,6 +270,6 @@ function writeManifest(
   process.stdout.write(`  ${dim(`${selectedFiles.length} unit(s) scaffolded`)}\n\n`);
   process.stdout.write(`Next steps:\n`);
   process.stdout.write(`  1. Review and edit ${cyan(outputPath)} — adjust intents and add triggers\n`);
-  process.stdout.write(`  2. ${cyan("npx kcp validate")} — check the manifest is valid\n`);
+  process.stdout.write(`  2. ${cyan("npx @cantara.no/kcp validate")} — check the manifest is valid\n`);
   process.stdout.write(`  3. ${cyan("npx kcp-mcp")} — start the MCP bridge for AI agent access\n\n`);
 }

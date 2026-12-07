@@ -42,7 +42,16 @@ export function runStats(options: StatsOptions): void {
   }
 
   // Lazy-load better-sqlite3 — keeps startup fast for other commands
-  const Database = _require("better-sqlite3") as typeof import("better-sqlite3");
+  let Database: typeof import("better-sqlite3");
+  try {
+    Database = _require("better-sqlite3") as typeof import("better-sqlite3");
+  } catch {
+    process.stderr.write(
+      "kcp stats needs the native module better-sqlite3, which is not installed here.\n" +
+        "Install the CLI from npm (npm install -g @cantara.no/kcp) or run `npm install better-sqlite3` next to the bundle.\n"
+    );
+    process.exit(1);
+  }
   const db = new Database(DB_PATH, { readonly: true });
 
   const sinceDate = new Date();
