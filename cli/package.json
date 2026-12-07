@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "bundle": "esbuild src/cli.ts --bundle --platform=node --format=esm --external:better-sqlite3 --outfile=dist/kcp-user-cli.js",
+    "bundle": "esbuild src/cli.ts --bundle --platform=node --format=esm --external:better-sqlite3 --outfile=dist/kcp-user-cli.js && mkdir -p dist/schema && cp schema/render-schema.json dist/schema/render-schema.json",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",

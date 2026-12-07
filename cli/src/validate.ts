@@ -10,7 +10,7 @@ const yellow = (s: string) => `\x1b[33m${s}\x1b[0m`;
 const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
-export function runValidate(manifestPath: string): void {
+export function runValidate(manifestPath: string, opts: { strict?: boolean } = {}): void {
   let manifest;
   try {
     manifest = parseFile(manifestPath);
@@ -48,6 +48,10 @@ export function runValidate(manifestPath: string): void {
   }
 
   if (!result.isValid) {
+    process.exit(1);
+  }
+  // --strict: warnings (missing file, duplicate id, ...) also fail, so a CI step can gate on them.
+  if (opts.strict && result.warnings.length > 0) {
     process.exit(1);
   }
 }

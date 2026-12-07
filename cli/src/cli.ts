@@ -13,7 +13,7 @@ Usage: kcp <command> [options]
 Commands:
   init [output]           Scaffold a knowledge.yaml for this project (default: knowledge.yaml)
   import-okf <directory>  Import a Google OKF bundle and generate a knowledge.yaml
-  validate [file]         Validate a knowledge.yaml manifest (default: knowledge.yaml)
+  validate [file]         Validate a knowledge.yaml manifest (default: knowledge.yaml; --strict: warnings fail too)
   render [file]           Render a manifest into a trust-tiered artifact (RFC-0018, default: knowledge.yaml)
   sign [file]             Sign a manifest (Ed25519 detached, RFC-0018 §4.2; default: knowledge.yaml)
   query <question>        Simulate agent search against a manifest
@@ -32,6 +32,7 @@ Options:
   --retrieved-from <url>   Final URL the manifest was retrieved from; demotes trusted→known on a serving.manifest mismatch (RFC-0024 §3.12 / C22)
   --key <path>        Ed25519 private key (PEM, PKCS#8) for sign
   --key-id <id>       Allowlist key id recorded in the signature (sign)
+  --strict            validate: exit 1 on warnings as well as errors (for CI)
   --update-hashes     Recompute declared content_hash values before signing (RFC-0019 §3.1)
   --days <n>          Reporting window in days for stats (default: 30)
   --json              Machine-readable JSON output (stats command)
@@ -39,20 +40,20 @@ Options:
   --help, -h          Show this help
 
 Examples:
-  npx kcp init                              # scaffold ./knowledge.yaml
-  npx kcp init docs/knowledge.yaml         # scaffold to custom path
-  npx kcp import-okf ./my-okf-bundle       # import OKF → knowledge.yaml in that directory
-  npx kcp import-okf ./okf --out kcp.yaml  # import OKF → custom output path
-  npx kcp validate                          # validate ./knowledge.yaml
-  npx kcp validate docs/knowledge.yaml     # validate a specific file
-  npx kcp render                            # render ./knowledge.yaml to stdout
-  npx kcp render --out kcp-rendered.yaml   # render to a file
-  npx kcp render --keys ~/.kcp/trusted-keys.yaml --origin github.com/Cantara/repo
-  npx kcp query "how do I deploy?"         # simulate agent search
-  npx kcp query "authentication" --file docs/knowledge.yaml
-  npx kcp stats                            # usage stats for last 30 days
-  npx kcp stats --days 7                   # last 7 days
-  npx kcp stats --json                     # machine-readable output
+  npx @cantara.no/kcp init                              # scaffold ./knowledge.yaml
+  npx @cantara.no/kcp init docs/knowledge.yaml         # scaffold to custom path
+  npx @cantara.no/kcp import-okf ./my-okf-bundle       # import OKF → knowledge.yaml in that directory
+  npx @cantara.no/kcp import-okf ./okf --out kcp.yaml  # import OKF → custom output path
+  npx @cantara.no/kcp validate                          # validate ./knowledge.yaml
+  npx @cantara.no/kcp validate docs/knowledge.yaml     # validate a specific file
+  npx @cantara.no/kcp render                            # render ./knowledge.yaml to stdout
+  npx @cantara.no/kcp render --out kcp-rendered.yaml   # render to a file
+  npx @cantara.no/kcp render --keys ~/.kcp/trusted-keys.yaml --origin github.com/Cantara/repo
+  npx @cantara.no/kcp query "how do I deploy?"         # simulate agent search
+  npx @cantara.no/kcp query "authentication" --file docs/knowledge.yaml
+  npx @cantara.no/kcp stats                            # usage stats for last 30 days
+  npx @cantara.no/kcp stats --days 7                   # last 7 days
+  npx @cantara.no/kcp stats --json                     # machine-readable output
 
 `
   );
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
       key:                { type: "string" },
       "key-id":           { type: "string" },
       "update-hashes":    { type: "boolean", default: false },
+      strict:             { type: "boolean", default: false },
     },
     allowPositionals: true,
     strict: false,
@@ -115,7 +117,7 @@ async function main(): Promise<void> {
   if (command === "validate") {
     const { runValidate } = await import("./validate.js");
     const manifestPath = positionals[1] ?? (values.file as string | undefined) ?? "knowledge.yaml";
-    runValidate(manifestPath);
+    runValidate(manifestPath, { strict: values.strict as boolean });
     return;
   }
 
