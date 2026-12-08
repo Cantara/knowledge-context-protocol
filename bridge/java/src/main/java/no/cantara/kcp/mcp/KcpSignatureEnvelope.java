@@ -296,6 +296,21 @@ final class KcpSignatureEnvelope {
         private final String s;
         private int i = 0;
 
+        /** Recursion-depth guard for {@link #skipValue}/{@link #skipObject}/
+         *  {@link #skipArray}, the only mutually recursive descent in this parser (used
+         *  for ignored top-level members, RFC-0032 S3.2). Without a bound, a crafted
+         *  envelope well within the {@link #MAX_BYTES} size cap can nest an ignored
+         *  member's value deeply enough to exhaust the JVM call stack with an uncaught
+         *  {@code StackOverflowError} -- a {@code java.lang.Error}, not a
+         *  {@link Malformed}, so it would otherwise escape every caller's
+         *  {@code catch (Malformed e)} / {@code catch (Exception e)} and crash the
+         *  serving path instead of resolving to tier FAILED as S3.3 requires ("a
+         *  verifier MUST reach [malformed] without raising an unhandled error"). This
+         *  bound is far below what any well-under-64KB-input recursion could reach, so it
+         *  rejects only pathological input, never a realistic envelope. */
+        private static final int MAX_SKIP_DEPTH = 500;
+        private int skipDepth = 0;
+
         Cursor(String s) {
             this.s = s;
         }
@@ -438,48 +453,62 @@ final class KcpSignatureEnvelope {
         }
 
         private void skipObject() {
-            expect('{');
-            skipWs();
-            if (peekOrEof() == '}') {
-                advance();
-                return;
+            if (++skipDepth > MAX_SKIP_DEPTH) {
+                throw new Malformed("ignored value is nested too deeply");
             }
-            while (true) {
+            try {
+                expect('{');
                 skipWs();
-                parseJsonString(); // key, discarded -- no duplicate check in a skipped subtree
-                skipWs();
-                expect(':');
-                skipValue();
-                skipWs();
-                char next = next();
-                if (next == ',') {
-                    continue;
+                if (peekOrEof() == '}') {
+                    advance();
+                    return;
                 }
-                if (next == '}') {
-                    break;
+                while (true) {
+                    skipWs();
+                    parseJsonString(); // key, discarded -- no duplicate check in a skipped subtree
+                    skipWs();
+                    expect(':');
+                    skipValue();
+                    skipWs();
+                    char next = next();
+                    if (next == ',') {
+                        continue;
+                    }
+                    if (next == '}') {
+                        break;
+                    }
+                    throw new Malformed("expected ',' or '}' in ignored object");
                 }
-                throw new Malformed("expected ',' or '}' in ignored object");
+            } finally {
+                skipDepth--;
             }
         }
 
         private void skipArray() {
-            expect('[');
-            skipWs();
-            if (peekOrEof() == ']') {
-                advance();
-                return;
+            if (++skipDepth > MAX_SKIP_DEPTH) {
+                throw new Malformed("ignored value is nested too deeply");
             }
-            while (true) {
-                skipValue();
+            try {
+                expect('[');
                 skipWs();
-                char next = next();
-                if (next == ',') {
-                    continue;
+                if (peekOrEof() == ']') {
+                    advance();
+                    return;
                 }
-                if (next == ']') {
-                    break;
+                while (true) {
+                    skipValue();
+                    skipWs();
+                    char next = next();
+                    if (next == ',') {
+                        continue;
+                    }
+                    if (next == ']') {
+                        break;
+                    }
+                    throw new Malformed("expected ',' or ']' in ignored array");
                 }
-                throw new Malformed("expected ',' or ']' in ignored array");
+            } finally {
+                skipDepth--;
             }
         }
 

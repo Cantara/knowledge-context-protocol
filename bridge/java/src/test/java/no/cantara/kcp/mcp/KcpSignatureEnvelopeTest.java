@@ -106,6 +106,34 @@ class KcpSignatureEnvelopeTest {
         assertEquals("k1", env.top().keyId());
     }
 
+    @Test
+    void deeplyNestedIgnoredMemberIsRejectedAsMalformedNotAStackOverflow() {
+        // RFC-0032 S3.3: "A verifier MUST reach [malformed] without raising an unhandled
+        // error." skipValue/skipObject/skipArray are mutually recursive to walk an
+        // ignored top-level member's value (S3.2 requires ignoring it "whatever its JSON
+        // type"), so an envelope well within MAX_BYTES can still nest that value deep
+        // enough to exhaust the call stack. This must resolve to Malformed, not escape
+        // as an uncaught StackOverflowError (a java.lang.Error, which no caller's
+        // catch (Malformed e) / catch (Exception e) would catch).
+        int depth = 5_000;
+        StringBuilder open = new StringBuilder();
+        StringBuilder close = new StringBuilder();
+        for (int i = 0; i < depth; i++) {
+            open.append('[');
+            close.append(']');
+        }
+        String sig = "{\"key_id\":\"k1\",\"algorithm\":\"EdDSA\","
+                + "\"public_key\":\"" + canonicalPublicKey() + "\","
+                + "\"signature\":\"" + canonicalSignature() + "\","
+                + "\"x_extra\":" + open + "1" + close + "}";
+        byte[] raw = sig.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (raw.length > KcpSignatureEnvelope.MAX_BYTES) {
+            fail("test input accidentally exceeds the envelope size cap; shrink `depth`");
+        }
+        assertThrows(KcpSignatureEnvelope.Malformed.class, () -> KcpSignatureEnvelope.parse(raw),
+                "deeply nested ignored member must be rejected as malformed, not crash the JVM");
+    }
+
     private static String canonicalPublicKey() {
         return "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=";
     }
