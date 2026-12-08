@@ -61,7 +61,7 @@ The relocation attack breaks that assumption by authoring neither:
 
 1. The attacker copies a **genuinely signed** manifest from a public,
    allowlisted organisation — say `github.com/Cantara/lib-pcb`'s
-   `knowledge.yaml` and its detached JWS. Both are public artifacts;
+   `knowledge.yaml` and its detached signature (RFC-0018 §4.2). Both are public artifacts;
    copying them verbatim preserves signature validity.
 2. The attacker ships them in a tarball (or vendored subdirectory, or any
    distribution channel that carries a `.git` directory as plain files)
@@ -87,7 +87,8 @@ nothing narrows it for unit content.
 
 ### 1.2 Why the signature cannot be stretched to cover this
 
-The JWS is detached over the canonical manifest bytes (RFC-0018 §4.2).
+The detached signature covers the exact bytes of the manifest file
+(RFC-0018 §4.2) and nothing else.
 Re-signing on every content edit of every referenced file is the correct
 *mechanism* — content hashes embedded in the signed manifest do exactly
 that — but it must be an explicit, per-unit, opt-in declaration with
@@ -153,8 +154,8 @@ units:
       value: "4be1d6…"             # hex digest per §3.2
 ```
 
-Because the block lives inside the manifest, the existing detached JWS
-covers it with no envelope change: signing the manifest now signs the
+Because the block lives inside the manifest, the existing detached
+signature (RFC-0018 §4.2) covers it with no envelope change: signing the manifest now signs the
 expected content. `kcp sign` (the workflow that produces `.sig` files
 today) computes or refreshes `content_hash` for every unit that declares
 one before signing; `kcp validate` recomputes and compares.
@@ -203,6 +204,11 @@ hash target; point the unit at a stable subtree instead, or hash a file.
 
 Verification is pure hashing: deterministic, LLM-free, offline. C1 and
 C7 are unaffected.
+
+*(Informative, added with RFC-0032.)* A `content_verified: true` claim is
+only as strong as the manifest signature that covers the digest: the
+hash binds the content to the manifest, and the signature binds the
+manifest to a key.
 
 ### 3.4 Effect on T9
 

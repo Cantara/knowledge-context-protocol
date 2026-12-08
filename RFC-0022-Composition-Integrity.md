@@ -56,8 +56,8 @@ This RFC adds one row to RFC-0018 §2:
 
 ### 1.1 Why the composing signature does not cover the include
 
-The detached JWS over a composing manifest `M` (RFC-0018 §4.2) authenticates
-`M`'s canonical bytes. Those bytes contain:
+The detached signature over a composing manifest `M` (RFC-0018 §4.2)
+authenticates `M`'s bytes. Those bytes contain:
 
 ```yaml
 composition:
@@ -109,8 +109,12 @@ of:
   the included source's fetched raw bytes (using the unified `{algorithm,
   value}` shape, §2.3); **or**
 - **Signer pin:** `integrity.expected_signer` is present, the fetched source
-  carries a valid detached signature (its own `.sig` / `content_integrity`,
-  RFC-0018 §4.2), and that signature is from the pinned key.
+  carries a signature (its own `.sig`) that is valid under RFC-0018 §4.2, and
+  that signature is from the pinned key: its `key_id` equals
+  `expected_signer`, and the allowlist entry with that `key_id` equals it in
+  `public_key` and `algorithm`. *(Wording revised by RFC-0032, Draft. The
+  reference renderer compares `key_id` and `public_key` today; the
+  `algorithm` comparison is an RFC-0032 proposal.)*
 
 An entry with no `integrity` block is **unverified** (the author opted out of
 authenticating it). An entry whose declared pin is present but does **not**
