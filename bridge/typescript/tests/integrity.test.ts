@@ -143,4 +143,50 @@ describe("verifyManifestSignature", () => {
     const status = verifyManifestSignature(manifestPath, join(tmp, "nonexistent-keys.yaml"));
     expect(status.tier).toBe("failed");
   });
+
+  it("fails closed on a cryptographically valid non-EdDSA signature (RFC-0018 §4.2 MTI)", () => {
+    // RFC-0018 §4.2 makes EdDSA the only mandatory-to-implement algorithm. A manifest
+    // "signed" with an otherwise-valid ECDSA P-256 signature must never reach "known"
+    // or "trusted" here, even though the cryptography itself checks out — the Java and
+    // Python bridges already reject this; this bridge didn't, until this test existed.
+    tmp = mkdtempSync(join(tmpdir(), "kcp-integrity-"));
+    const manifestPath = join(tmp, "knowledge.yaml");
+    writeFileSync(manifestPath, "project: x\n");
+
+    const manifestBytes = readFileSync(manifestPath);
+    const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const signature = cryptoSign(null, manifestBytes, privateKey);
+    const publicKeyDer = publicKey.export({ format: "der", type: "spki" });
+    const sig = {
+      key_id: "p256-key-1",
+      algorithm: "EdDSA", // claimed algorithm; the key itself is P-256, not Ed25519
+      public_key: publicKeyDer.toString("base64"),
+      signature: signature.toString("base64"),
+    };
+    writeFileSync(`${manifestPath}.sig`, JSON.stringify(sig));
+
+    const status = verifyManifestSignature(manifestPath, join(tmp, "nonexistent-keys.yaml"));
+    expect(status.tier).toBe("failed");
+  });
+
+  it("fails closed when sig.algorithm itself declares a non-EdDSA value", () => {
+    tmp = mkdtempSync(join(tmpdir(), "kcp-integrity-"));
+    const manifestPath = join(tmp, "knowledge.yaml");
+    writeFileSync(manifestPath, "project: x\n");
+
+    const manifestBytes = readFileSync(manifestPath);
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const signature = cryptoSign(null, manifestBytes, privateKey);
+    const publicKeyDer = publicKey.export({ format: "der", type: "spki" });
+    const sig = {
+      key_id: "rsa-key-1",
+      algorithm: "RS256",
+      public_key: publicKeyDer.toString("base64"),
+      signature: signature.toString("base64"),
+    };
+    writeFileSync(`${manifestPath}.sig`, JSON.stringify(sig));
+
+    const status = verifyManifestSignature(manifestPath, join(tmp, "nonexistent-keys.yaml"));
+    expect(status.tier).toBe("failed");
+  });
 });

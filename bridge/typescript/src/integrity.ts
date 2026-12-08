@@ -63,6 +63,14 @@ function verifyDetachedSig(manifestBytes: Buffer, sig: DetachedSignature): boole
       format: "der",
       type: "spki",
     });
+    // Defense in depth, mirroring the Python bridge's isinstance(Ed25519PublicKey)
+    // check: a signature's declared `algorithm` field is attacker-controlled input,
+    // so checking it alone (see verifyManifestSignature) isn't enough — someone could
+    // claim "EdDSA" while supplying a P-256 or RSA key. crypto.verify(null, ...)
+    // auto-detects the algorithm from whatever key type the SPKI bytes actually are,
+    // so without this check a non-Ed25519 key verifies cleanly regardless of what
+    // sig.algorithm says.
+    if (pub.asymmetricKeyType !== "ed25519") return false;
     return cryptoVerify(null, manifestBytes, pub, Buffer.from(sig.signature, "base64"));
   } catch {
     return false;
@@ -89,6 +97,16 @@ export function verifyManifestSignature(
     sig = JSON.parse(readFileSync(sigPath, "utf8")) as DetachedSignature;
   } catch {
     return { tier: "failed", reason: "unparseable signature file" };
+  }
+
+  // RFC-0018 §4.2: EdDSA (Ed25519) is the only mandatory-to-implement algorithm.
+  // verifyDetachedSig() below never inspects sig.algorithm — crypto.verify(null, ...)
+  // auto-detects the algorithm from whatever key type the SPKI bytes happen to be,
+  // so an unchecked P-256 or RSA signature verifies cleanly. Both sibling bridges
+  // (Java's KcpIntegrity, Python's integrity.py) already reject on this before doing
+  // any cryptographic work; this bridge didn't, until now.
+  if (sig.algorithm !== "EdDSA") {
+    return { tier: "failed", reason: "malformed signature file" };
   }
 
   const manifestBytes = readFileSync(manifestPath);
