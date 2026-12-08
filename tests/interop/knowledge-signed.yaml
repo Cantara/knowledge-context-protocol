@@ -1,0 +1,73 @@
+# Interoperability test manifest (SIGNED variant)
+# Same units as knowledge.yaml; verifies both bridges reach the SAME trust tier
+# for an identical valid EdDSA signature (RFC-0018 §4.2), not just identical
+# resource output when unsigned.
+kcp_version: "0.9"
+project: interop-test-signed
+version: "1.0.0"
+updated: "2026-03-09"
+language: en
+license: Apache-2.0
+
+# Federation block — exercises bridge parity for manifest serialization
+manifests:
+  - id: platform
+    url: "https://example.com/platform/knowledge.yaml"
+    label: "Platform Team"
+    relationship: foundation
+    update_frequency: weekly
+  - id: security
+    url: "https://example.com/security/knowledge.yaml"
+    label: "Security Team"
+    relationship: governs
+
+units:
+  - id: auth-guide
+    path: docs/authentication.md
+    intent: "How to authenticate with the API using OAuth2 or API keys"
+    scope: global
+    audience: [developer, agent]
+    kind: knowledge
+    format: markdown
+    triggers:
+      - "authenticate"
+      - "OAuth"
+      - "API key"
+      - "login"
+      - "bearer token"
+
+  - id: rate-limiting
+    path: docs/rate-limiting.md
+    intent: "Rate limiting policies and how to handle 429 responses"
+    scope: project
+    audience: [developer, agent]
+    kind: knowledge
+    format: markdown
+    depends_on: [auth-guide]
+    triggers:
+      - "rate limit"
+      - "429"
+      - "throttle"
+      - "backoff"
+    external_depends_on:
+      - manifest: platform
+        unit: rate-limit-config
+        on_failure: warn
+
+  - id: env-config
+    path: docs/environment.md
+    intent: "Environment variables and configuration options"
+    scope: global
+    audience: [developer, operator, agent]
+    kind: knowledge
+    format: markdown
+    triggers:
+      - "environment variable"
+      - "config"
+      - "DATABASE_URL"
+      - ".env"
+
+relationships:
+  - from: auth-guide
+    to: rate-limiting
+    type: enables

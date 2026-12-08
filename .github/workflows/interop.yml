@@ -38,17 +38,32 @@ jobs:
           cd tests/interop/ts-client
           npm install --ignore-scripts
 
-      - name: Run TypeScript client
+      - name: Run TypeScript client (unsigned)
         run: |
           cd tests/interop/ts-client
           npx tsx interop_client.ts ../knowledge.yaml ../ts-results.json
 
-      - name: Run Python client
+      - name: Run Python client (unsigned)
         run: |
           cd tests/interop
           python python-client/interop_client.py knowledge.yaml python-results.json
 
-      - name: Assert parity
+      - name: Assert parity (unsigned)
         run: |
           cd tests/interop
           python assert_parity.py ts-results.json python-results.json
+
+      - name: Run TypeScript client (signed)
+        run: |
+          cd tests/interop/ts-client
+          npx tsx interop_client.ts ../knowledge-signed.yaml ../ts-results-signed.json ../trusted-keys.yaml
+
+      - name: Run Python client (signed)
+        run: |
+          cd tests/interop
+          python python-client/interop_client.py knowledge-signed.yaml python-results-signed.json trusted-keys.yaml
+
+      - name: Assert parity (signed)
+        run: |
+          cd tests/interop
+          python assert_parity.py ts-results-signed.json python-results-signed.json

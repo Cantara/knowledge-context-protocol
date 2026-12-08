@@ -5,7 +5,7 @@
  * then prints structured results as JSON for parity comparison.
  *
  * Usage: npx tsx interop_client.ts <bridge-command> <bridge-args...> -- <output-path>
- *   or:  npx tsx interop_client.ts <manifest-path> [output-path]
+ *   or:  npx tsx interop_client.ts <manifest-path> [output-path] [keys-path]
  */
 
 import { resolve, dirname } from "node:path";
@@ -29,9 +29,10 @@ interface InteropResult {
 async function main(): Promise<void> {
   const manifestPath = process.argv[2];
   const outputPath = process.argv[3] || "ts-results.json";
+  const keysPath = process.argv[4];
 
   if (!manifestPath) {
-    console.error("Usage: npx tsx interop_client.ts <manifest-path> [output-path]");
+    console.error("Usage: npx tsx interop_client.ts <manifest-path> [output-path] [keys-path]");
     process.exit(1);
   }
 
@@ -43,9 +44,12 @@ async function main(): Promise<void> {
     "../../../bridge/typescript/dist/cli.js"
   );
 
+  const bridgeArgs = [bridgePath, absManifest];
+  if (keysPath) bridgeArgs.push("--keys-path", resolve(keysPath));
+
   const transport = new StdioClientTransport({
     command: "node",
-    args: [bridgePath, absManifest],
+    args: bridgeArgs,
   });
 
   const client = new Client({
