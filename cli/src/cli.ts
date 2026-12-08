@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 function printUsage(): void {
   process.stderr.write(
-    `\nKCP Developer CLI — v0.32.6
+    `\nKCP Developer CLI — v0.32.7
 
 Usage: kcp <command> [options]
 

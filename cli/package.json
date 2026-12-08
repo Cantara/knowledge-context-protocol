@@ -1,6 +1,6 @@
 {
   "name": "@cantara.no/kcp",
-  "version": "0.32.6",
+  "version": "0.32.7",
   "description": "Developer CLI for the Knowledge Context Protocol — init, validate, query, render, sign, and usage stats for knowledge.yaml manifests",
   "license": "Apache-2.0",
   "type": "module",
