@@ -209,11 +209,11 @@ deliberately NOT from `load_eligible`, which additionally requires trust tier `t
 a read request be refused"). See the header comment in
 `conformance/runners/cli/serving_conformance_runner.ts` for the full rationale.
 
-### Status as of 2026-12-08
+### Status as of 2026-12-08 (corrected; see note below)
 
 | Implementation | Result |
 |---|---|
-| TypeScript bridge | 4/4 — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts` |
+| TypeScript bridge | 5/5 (`server_startup` + the four `reads`-mapped scenarios) — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts`, exercised through the real `createKcpServer` entry point by `serving-conformance.test.ts` (added 2026-12-08, PR G2 — see note below) |
 | Java bridge | 4/4 — same checks ported to `KcpIntegrity.java`, wired into `KcpServer.buildResources`/the resource-read handler |
 | Python bridge | 4/4 — same checks ported to `kcp_mcp/integrity.py`, wired into `create_server`/`read_resource_content` |
 | CLI (`@cantara.no/kcp`) | 5/5 (`server_startup` + the four `reads`-mapped scenarios) — `render.ts`'s own independent signature check, added 2026-12-08 after it was found to have the exact wrong-algorithm-signature gap the TS bridge's v0.32.6 fix never touched (bridge and CLI are separate published artifacts, not wired to each other) |
@@ -221,7 +221,7 @@ a read request be refused"). See the header comment in
 All four implementations run this suite as part of their normal test command — not a
 separate opt-in report:
 
-- TypeScript bridge: `integrity.test.ts` + `server.test.ts` (vitest, `npm test` in `bridge/typescript/`)
+- TypeScript bridge: `serving-conformance.test.ts` (vitest, `npm test` in `bridge/typescript/`) — drives the real `createKcpServer` (for `server_startup`) and `readUnitContent` (for `reads`) entry points, not `verifyManifestSignature` in isolation
 - Java: `ServingConformanceTest` — picked up by Maven's default `**/*Test.java`
   discovery (`mvn test`)
 - Python: `test_integrity.py` + `test_serving_conformance.py` (pytest, `pytest tests/`)
@@ -233,7 +233,30 @@ gap (this is exactly what happened when `ServingConformanceTest` landed ahead of
 Java port and failed CI on the Java gap it correctly found).
 
 The standalone `serving_conformance_runner.ts`/`.py` scripts, the Java test class, and
-the CLI's test file all read the identical shared fixtures in `fixtures/serving/` — the
-scripts remain useful for a quick manual check or for an implementation that hasn't
-closed its gap yet, but the pytest/JUnit/vitest test files are now each implementation's
-actual regression gate.
+the CLI's and TypeScript bridge's test files all read the identical shared fixtures in
+`fixtures/serving/` — the scripts remain useful for a quick manual check or for an
+implementation that hasn't closed its gap yet, but the pytest/JUnit/vitest test files
+are now each implementation's actual regression gate.
+
+**Correction, 2026-12-08 (PQC design review, PR G2).** This section previously claimed
+the TypeScript bridge ran this suite via `integrity.test.ts` + `server.test.ts`. That
+was false: `integrity.test.ts` reads its own private fixture directory
+(`bridge/typescript/tests/fixtures/integrity`), not `conformance/fixtures/serving/`;
+`server.test.ts` never mentions the shared directory either; and the standalone
+`serving_conformance_runner.ts` script existed but was never run by any workflow or
+test command. `bridge/typescript/tests/serving-conformance.test.ts` is the real gate,
+added in PR G2. Writing it surfaced a genuine cross-implementation divergence: driven
+through its real startup path, the TypeScript bridge refused to **start at all** on the
+`content-hash-mismatch` fixture — `createKcpServer` ran the shared manifest validator
+with its disk content_hash recompute check active, and a stale hash is a fatal
+validation error there — while Python's `create_server`, Java's
+`KcpServer.buildResources`, and the CLI's `renderManifest` all start normally and
+refuse only the one read whose `content_hash` doesn't match (exactly what this
+fixture's `expected.json` has encoded for a while: `server_startup: "ok"`,
+`reads.hashed-doc: "refused"`). The TypeScript bridge was the outlier, not the fixture.
+Fixed by having `createKcpServer` pass `checkContentHashAgainstDisk: false` to the
+shared `validate()` (`shared/src/validator.ts`) — the per-read gate in `content.ts`'s
+`readUnitContent` already enforced this correctly (RFC-0019 §3.3) and is unaffected;
+only the startup-time, whole-manifest check changes. `kcp validate` and `kcp sign`,
+which rely on that same disk recompute to catch a stale hash *before* signing, are
+unaffected — they still call `validate()` with the default (`true`).
