@@ -253,10 +253,27 @@ validation error there — while Python's `create_server`, Java's
 `KcpServer.buildResources`, and the CLI's `renderManifest` all start normally and
 refuse only the one read whose `content_hash` doesn't match (exactly what this
 fixture's `expected.json` has encoded for a while: `server_startup: "ok"`,
-`reads.hashed-doc: "refused"`). The TypeScript bridge was the outlier, not the fixture.
-Fixed by having `createKcpServer` pass `checkContentHashAgainstDisk: false` to the
-shared `validate()` (`shared/src/validator.ts`) — the per-read gate in `content.ts`'s
-`readUnitContent` already enforced this correctly (RFC-0019 §3.3) and is unaffected;
-only the startup-time, whole-manifest check changes. `kcp validate` and `kcp sign`,
-which rely on that same disk recompute to catch a stale hash *before* signing, are
-unaffected — they still call `validate()` with the default (`true`).
+`reads.hashed-doc: "refused"`).
+
+**This is not a settled "the TypeScript bridge was simply buggy" fact — it is a
+security-relevant policy choice the design doc explicitly flagged as a decision it
+could not make alone** (`.claude/pqc-design/design-v1.md` §12, open question 14,
+still marked unresolved as of this correction). Before this PR, a stale content_hash
+made the TS bridge refuse to start at all (fail-closed: total outage, nothing served).
+This PR changes that to match Python/Java's more permissive behaviour: the server now
+starts normally and silently serves everything except the one affected unit. The
+competing direction — tightening Python and Java to match the TS bridge's prior
+fail-closed-at-startup behaviour instead — was not ruled out on technical grounds; it
+is the documented alternative in Q14. Which direction is right is for whoever owns
+this repo's design decisions to decide and record in Q14, not for a test-fixing PR to
+decide by implication. Until that's recorded, treat the "TS bridge is the outlier"
+framing as this PR's working hypothesis, not as established fact, and do not merge
+this PR on the strength of its test results alone.
+
+Implemented (pending that sign-off) by having `createKcpServer` pass
+`checkContentHashAgainstDisk: false` to the shared `validate()`
+(`shared/src/validator.ts`) — the per-read gate in `content.ts`'s `readUnitContent`
+already enforced this correctly (RFC-0019 §3.3) and is unaffected; only the
+startup-time, whole-manifest check changes. `kcp validate` and `kcp sign`, which rely
+on that same disk recompute to catch a stale hash *before* signing, are unaffected —
+they still call `validate()` with the default (`true`).
