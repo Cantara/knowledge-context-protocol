@@ -50,7 +50,16 @@ class ServingConformanceTest {
     private static final Path FIXTURES_ROOT = Path.of("../../conformance/fixtures/serving");
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private record Expected(String serverStartup, Map<String, String> reads, String note) {}
+    // RFC-0032 PR A6: `signatureTier` is optional ("trusted" | "known" | "unsigned") —
+    // see conformance/README.md's "signature_tier" section. KcpServer.buildResources()
+    // (the real entry point server_startup/reads below drive) doesn't expose trust
+    // tier at all: NEVER_LOAD_KINDS/content_hash gate every tier identically (RFC-0018
+    // §4.3a, RFC-0019 §3.3), so "trusted" vs "known" never changes server_startup or
+    // reads. Checked, only when present, via KcpIntegrity.verifyManifestSignature()
+    // directly (same package, so this needs no production code change) — for the
+    // allowlist-binding and additional_signatures fixtures where that's the only
+    // observable difference.
+    private record Expected(String serverStartup, Map<String, String> reads, String signatureTier, String note) {}
 
     private static Expected readExpected(Path dir) throws IOException {
         JsonNode root = JSON.readTree(Files.readString(dir.resolve("expected.json")));
@@ -64,8 +73,9 @@ class ServingConformanceTest {
                 reads.put(e.getKey(), e.getValue().asText());
             }
         }
+        JsonNode tierNode = root.get("signature_tier");
         JsonNode note = root.get("_note");
-        return new Expected(startup, reads, note == null ? null : note.asText());
+        return new Expected(startup, reads, tierNode == null ? null : tierNode.asText(), note == null ? null : note.asText());
     }
 
     @TestFactory
@@ -102,6 +112,12 @@ class ServingConformanceTest {
 
         assertEquals(expected.serverStartup(), startup,
             "server_startup for " + dir.getFileName() + (expected.note() != null ? " (" + expected.note() + ")" : ""));
+
+        if (expected.signatureTier() != null) {
+            KcpIntegrity.SignatureStatus sigStatus = KcpIntegrity.verifyManifestSignature(manifestPath, keysPath);
+            assertEquals(expected.signatureTier(), sigStatus.tier().name().toLowerCase(),
+                "signature_tier for " + dir.getFileName());
+        }
 
         if (!"ok".equals(startup) || !"ok".equals(expected.serverStartup())) {
             return; // nothing left to read once startup has (correctly or incorrectly) refused

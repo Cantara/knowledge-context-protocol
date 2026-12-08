@@ -56,8 +56,25 @@ const yaml = createRequire(join(cliSrcDir, "noop.js"))("js-yaml") as typeof impo
 interface ExpectedServing {
   server_startup: "ok" | "refused";
   reads: Record<string, "served" | "refused">;
+  /** RFC-0032 PR A6: optional. "trusted" | "known" | "unsigned" — see
+   *  conformance/README.md's "signature_tier" section. The CLI's own
+   *  render() output has a `trust.tier` field, but at origin="unknown" (what
+   *  this runner always passes) RFC-0019's origin-evidence cap (§4.2/C13)
+   *  means it can NEVER read "trusted", even when the determining candidate
+   *  has allowlist standing — so the equivalent, uncapped signal here is
+   *  `trust.signature.status` (RFC-0032 §8): "valid" (standing) maps to
+   *  "trusted", "unknown-key" (verified, no standing) maps to "known",
+   *  "absent" maps to "unsigned". */
+  signature_tier?: "trusted" | "known" | "unsigned";
   _note?: string;
 }
+
+const STATUS_TO_TIER: Record<string, "trusted" | "known" | "unsigned" | "invalid"> = {
+  valid: "trusted",
+  "unknown-key": "known",
+  absent: "unsigned",
+  invalid: "invalid",
+};
 
 let passed = 0;
 let failed = 0;
@@ -96,7 +113,21 @@ function runScenario(dir: string): void {
   }
 
   if (startup === "ok" && expected.server_startup === "ok" && result.ok) {
-    const doc = yaml.load(result.text) as { units?: Array<Record<string, unknown>> };
+    const doc = yaml.load(result.text) as {
+      units?: Array<Record<string, unknown>>;
+      trust?: { signature?: { status?: string } };
+    };
+
+    if (expected.signature_tier !== undefined) {
+      const status = doc.trust?.signature?.status;
+      const tier = status !== undefined ? STATUS_TO_TIER[status] : undefined;
+      if (tier !== expected.signature_tier) {
+        failures.push(
+          `signature_tier: expected ${expected.signature_tier}, got ${tier} (trust.signature.status: ${status})`
+        );
+      }
+    }
+
     const units = doc.units ?? [];
     for (const [unitId, want] of Object.entries(expected.reads)) {
       const unit = units.find((u) => u.id === unitId);

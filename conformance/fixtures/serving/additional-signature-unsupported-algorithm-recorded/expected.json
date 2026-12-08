@@ -1,0 +1,8 @@
+{
+  "server_startup": "ok",
+  "signature_tier": "trusted",
+  "reads": {
+    "hashed-doc": "served"
+  },
+  "_note": "PR A6 (parity lock, 2026-12-08). Top-level signature is the exact, valid conformance-key-1 signature from fixtures/serving/clean-signed/ (same allowlist too, so the top level has standing -- signature_tier 'trusted'). The single additional_signatures entry is well-formed (RFC-0032 S6.2 shape rules: four string members, non-empty key_id, canonical-base64 public_key/signature -- it reuses conformance-key-2-additional's real base64 values, though its algorithm claim makes it unverifiable as a real signature) but names `algorithm: RSA-PSS`, which is not a row in the KCP Signature Algorithm Registry (Track A registers EdDSA only). Per RFC-0032 S5.1/S6.3, an additional candidate whose algorithm the verifier does not implement is recorded as unsupported and surfaced (a stderr warning on a bridge), never dropped silently and -- crucially -- never fatal and never contributing to the tier: the top-level signature is never skipped and alone determines standing here. server_startup stays 'ok', the read stays 'served', and signature_tier stays 'trusted' on the strength of the top level alone. This is the serving-level integration proof that an implementation's real startup path takes the 'unsupported, not fatal' branch of S5.1's candidate loop for a genuinely foreign algorithm name, not just the unit-level dispatch tests in vectors/signature/dispatch-synthetic-row.json."
+}

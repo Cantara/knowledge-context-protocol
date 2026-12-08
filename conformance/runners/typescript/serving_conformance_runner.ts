@@ -34,6 +34,14 @@ import { verifyManifestSignature } from "../../../bridge/typescript/src/integrit
 interface ExpectedServing {
   server_startup: "ok" | "refused";
   reads: Record<string, "served" | "refused">;
+  /** RFC-0032 PR A6: optional. "trusted" | "known" | "unsigned" — the tier
+   *  verifyManifestSignature() must report, checked in addition to
+   *  server_startup/reads. Absent from every fixture server_startup/reads
+   *  alone already fully exercises (the vast majority); present on the
+   *  allowlist-binding and additional_signatures fixtures, where tier is
+   *  the only observable the schema's other two fields can't distinguish
+   *  (both "trusted" and "known" start the server and serve every unit). */
+  signature_tier?: "trusted" | "known" | "unsigned";
   _note?: string;
 }
 
@@ -66,6 +74,10 @@ function runScenario(dir: string): void {
     failures.push(
       `server_startup: expected ${expected.server_startup}, got ${startup} (signature tier: ${sigStatus.tier})`
     );
+  }
+
+  if (expected.signature_tier !== undefined && sigStatus.tier !== expected.signature_tier) {
+    failures.push(`signature_tier: expected ${expected.signature_tier}, got ${sigStatus.tier}`);
   }
 
   if (startup === "ok" && expected.server_startup === "ok") {

@@ -39,6 +39,7 @@ from kcp import parse
 from mcp.types import ReadResourceRequest, ReadResourceRequestParams
 from pydantic import AnyUrl
 
+from kcp_mcp.integrity import verify_manifest_signature
 from kcp_mcp.mapper import project_slug, unit_uri
 from kcp_mcp.server import create_server
 
@@ -71,6 +72,18 @@ def test_serving_scenario(scenario_dir: Path):
         startup = "refused"
 
     assert startup == expected["server_startup"], f"server_startup for {scenario_dir.name}"
+
+    # RFC-0032 PR A6 (optional field): "trusted" | "known" | "unsigned" — see
+    # conformance/README.md's "signature_tier" section. create_server() above
+    # (the real entry point) doesn't expose trust tier at all — NEVER_LOAD_KINDS
+    # and content_hash gate every tier identically (RFC-0018 §4.3a, RFC-0019
+    # §3.3) — so this is checked via verify_manifest_signature() directly,
+    # only for the fixtures (allowlist binding, additional_signatures) where
+    # server_startup/reads alone can't observe the difference.
+    expected_tier = expected.get("signature_tier")
+    if expected_tier is not None:
+        sig_status = verify_manifest_signature(manifest_path, keys_path)
+        assert sig_status.tier == expected_tier, f"signature_tier for {scenario_dir.name}"
 
     if startup != "ok" or expected["server_startup"] != "ok":
         return  # nothing left to read once startup has (correctly or incorrectly) refused

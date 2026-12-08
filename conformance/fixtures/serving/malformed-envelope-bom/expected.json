@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "PR A6 (parity lock, 2026-12-08): shared serving-level fixture for RFC-0032 S3.3's strict-parsing rule, reusing the exact function-level envelope bytes already pinned (and verified correct) at conformance/vectors/envelope/strict-parsing.json's 'malformed-bom' vector -- same manifest as fixtures/serving/clean-signed/, with that vector's byte-for-byte .sig content swapped in. Rule: RFC-0032 \u00a73.3 rule 2 (starts with a UTF-8 byte order mark). Those vectors are function-level (feed raw bytes straight to the parser); this fixture is the serving-level confirmation that the SAME malformed envelope, reaching a real bridge's startup path through disk, is refused before any unit is ever read -- not just rejected by the parser in isolation. A conformant implementation MUST assign tier 'failed' without raising, so server_startup is 'refused' and nothing is read."
+}

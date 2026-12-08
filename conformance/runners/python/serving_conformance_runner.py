@@ -102,6 +102,14 @@ def run_scenario(dir_path: Path) -> None:
             f"(signature tier: {sig_status.tier})"
         )
 
+    # RFC-0032 PR A6 (optional): "trusted" | "known" | "unsigned" — see
+    # conformance/README.md's "signature_tier" section. Only present on
+    # fixtures where server_startup/reads alone can't distinguish allowlist
+    # standing (e.g. "trusted" vs "known" both start the server normally).
+    expected_tier = expected.get("signature_tier")
+    if expected_tier is not None and sig_status.tier != expected_tier:
+        failures.append(f"signature_tier: expected {expected_tier}, got {sig_status.tier}")
+
     if startup == "ok" and expected["server_startup"] == "ok":
         units_by_id = {u.id: u for u in manifest.units}
         for unit_id, want in expected.get("reads", {}).items():

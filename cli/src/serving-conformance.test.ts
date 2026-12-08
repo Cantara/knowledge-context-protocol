@@ -36,7 +36,19 @@ import { renderManifest } from "./render.js";
 interface ExpectedServing {
   server_startup: "ok" | "refused";
   reads: Record<string, "served" | "refused">;
+  /** RFC-0032 PR A6: optional. See conformance/runners/cli/serving_conformance_runner.ts's
+   *  header comment for why this is checked against `trust.signature.status`,
+   *  not `trust.tier` (which is capped by RFC-0019 origin evidence at
+   *  origin="unknown" and so can never read "trusted" here). */
+  signature_tier?: "trusted" | "known" | "unsigned";
 }
+
+const STATUS_TO_TIER: Record<string, "trusted" | "known" | "unsigned" | "invalid"> = {
+  valid: "trusted",
+  "unknown-key": "known",
+  absent: "unsigned",
+  invalid: "invalid",
+};
 
 const FIXTURES_ROOT = resolve(import.meta.dirname, "..", "..", "conformance", "fixtures", "serving");
 
@@ -69,7 +81,17 @@ describe("kcp render — serving conformance (shared fixtures)", () => {
 
       if (startup !== "ok" || expected.server_startup !== "ok" || !result.ok) return;
 
-      const doc = yaml.load(result.text) as { units?: Array<Record<string, unknown>> };
+      const doc = yaml.load(result.text) as {
+        units?: Array<Record<string, unknown>>;
+        trust?: { signature?: { status?: string } };
+      };
+
+      if (expected.signature_tier !== undefined) {
+        const status = doc.trust?.signature?.status;
+        const tier = status !== undefined ? STATUS_TO_TIER[status] : undefined;
+        expect(tier, `signature_tier (trust.signature.status: ${status})`).toBe(expected.signature_tier);
+      }
+
       const units = doc.units ?? [];
       for (const [unitId, want] of Object.entries(expected.reads)) {
         const unit = units.find((u) => u.id === unitId);
