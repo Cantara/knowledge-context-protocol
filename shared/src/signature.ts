@@ -458,7 +458,15 @@ export function parseEnvelope(raw: Buffer): EnvelopeParseResult {
 
   const additionalSignatures: EnvelopeCandidate[] = [];
   const additionalAst = top.map.get("additional_signatures");
-  if (additionalAst !== undefined) {
+  // RFC-0032 §6.2, final sentence: "An empty array is permitted and is the
+  // same as an absent member." That applies before any of rules 1-5 —
+  // including rule 1's top-level-algorithm check — so an empty array must
+  // be treated as absent rather than evaluated against those rules.
+  const additionalIsEmptyArray =
+    additionalAst !== undefined &&
+    additionalAst.kind === "array" &&
+    additionalAst.items.length === 0;
+  if (additionalAst !== undefined && !additionalIsEmptyArray) {
     if (algorithm !== "EdDSA") {
       return fail(
         "additional_signatures is present but the top-level algorithm is not EdDSA (RFC-0032 §6.2 rule 1)"
