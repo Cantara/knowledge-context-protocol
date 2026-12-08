@@ -1,0 +1,42 @@
+{
+  "$schema_note": "RFC-0032 §10 'Dispatch test' / §4.6: a pure verify_candidate(table, candidate, message) function, tested with a TEST-ONLY table that is never the production registry. Proves two things: (1) the algorithm NAME selects the row (a candidate labelled with the synthetic name verifies under the test table, where EdDSA does not have this name), and (2) the row's declared constants are actually enforced (the same candidate, with signature_len changed from 64 to 63 in the test table, must be refused on length even though the signature bytes and message are unchanged). No implementation may ever put 'X-KCP-TEST' in its production table; conformance/fixtures/serving/unregistered-algorithm-test-row/ (this PR) is the serving-level check that the real binaries refuse it.",
+  "generated": "2026-12-08",
+  "rfc": "RFC-0032 §10, §4.6",
+  "test_only_registry_row": {
+    "name": "X-KCP-TEST",
+    "quantum_safe": false,
+    "spki_prefix_hex": "302a300506032b6570032100",
+    "public_key_len": 44,
+    "signature_len": 64,
+    "construction": "ed25519-pure",
+    "params": {}
+  },
+  "production_registry_file": "conformance/registry/signature-algorithms.json",
+  "candidate": {
+    "key_id": "conformance-key-1",
+    "algorithm": "X-KCP-TEST",
+    "public_key": "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=",
+    "signature": "bl78wtBvHqC5JLPwKdmpabbd/NMVaH5GXhkVfNOM4Ua0+8m7xPIxrCGdxLAhwv8MbtCISGnKEcVhZQn5wJXUBA=="
+  },
+  "message_b64": "a2NwX3ZlcnNpb246ICIwLjYiCnByb2plY3Q6IGNvbmZvcm1hbmNlLXNlcnZpbmctY2xlYW4tc2lnbmVkCnZlcnNpb246IDEuMC4wCnVwZGF0ZWQ6ICIyMDI2LTEyLTAzIgpsYW5ndWFnZTogZW4KbGljZW5zZTogIkFwYWNoZS0yLjAiCmluZGV4aW5nOiBvcGVuCgp1bml0czoKICAtIGlkOiBoYXNoZWQtZG9jCiAgICBwYXRoOiBkb2MubWQKICAgIGludGVudDogIkEga25vd2xlZGdlIHVuaXQgd2l0aCBhIGNvcnJlY3QgY29udGVudF9oYXNoLCB1bmRlciBhIHZhbGlkbHkgc2lnbmVkIG1hbmlmZXN0LiIKICAgIHNjb3BlOiBnbG9iYWwKICAgIGF1ZGllbmNlOiBbaHVtYW4sIGFnZW50XQogICAgdHJpZ2dlcnM6IFtoYXNoZWRdCiAgICBraW5kOiBrbm93bGVkZ2UKICAgIGNvbnRlbnRfaGFzaDoKICAgICAgYWxnb3JpdGhtOiBzaGEyNTYKICAgICAgdmFsdWU6ICIzYjZlMDM0ZTk3Zjc2NjA2NDY3ZWVkMDRjMzg0MTZhNDEzNjk2MjA3M2YxODk3OWZhZWVlZjk4MTE4ZTBiZGRhIgo=",
+  "cases": [
+    {
+      "name": "verifies-under-test-table",
+      "table": "test_only_registry_row",
+      "expect": "valid",
+      "note": "Under the test-only table (which has a row named X-KCP-TEST, byte-identical to the real EdDSA row under another name), the candidate's algorithm is found and the real Ed25519 bytes verify."
+    },
+    {
+      "name": "refused-under-production-table",
+      "table": "production_registry_file",
+      "expect": "invalid",
+      "note": "Under conformance/registry/signature-algorithms.json (this PR's one-row EdDSA registry), 'X-KCP-TEST' is not a row. Must be refused the same way an unregistered name is refused — this is exactly conformance/fixtures/serving/unregistered-algorithm-test-row/'s scenario, confirming the synthetic row is not reachable in any production binary today."
+    },
+    {
+      "name": "refused-on-length-under-mutated-test-table",
+      "table": "test_only_registry_row with signature_len changed from 64 to 63",
+      "expect": "invalid",
+      "note": "Same candidate and message as above, but the test-only row's declared signature_len is changed to 63. The real signature is still 64 bytes, so it now fails the registry's exact-length check (RFC-0032 §4.2/§4.5) before any cryptographic verification is attempted — proving length is actually enforced from the row, not hardcoded."
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "RFC-0032 §4.1: the KCP Signature Algorithm Registry is closed. The .sig file's algorithm field (attacker/producer-controlled) names a string that is not a row in conformance/registry/signature-algorithms.json. A conformant verifier compares the algorithm string before touching any key material and must refuse to start, never attempting to verify the signature or inspecting the key bytes. All four implementations already do this today (they each compare the algorithm string against the literal \"EdDSA\" before any cryptographic work) -- this fixture pins that behaviour as the registry-closure case, with no code change in this PR (A2 is data/scaffolding only)."
+}

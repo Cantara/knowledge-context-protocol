@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "The .sig file's `algorithm` member is the JSON value `null`. None of the four implementations crashes on this today -- each compares the parsed value against the literal \"EdDSA\" string (never equal to null/None) before touching any key material, so this is `server_startup: refused` cleanly on all four without any code change. RFC-0032 §1.3/§9.2 notes a related but distinct defect: the TypeScript bridge and CLI raise an uncaught exception when the ENTIRE .sig file's JSON value (not just the algorithm member) is `null` -- that is conformance/vectors/envelope/strict-parsing.json's malformed-null-value vector, a Layer-1 ground-truth case for a future PR, and is NOT this fixture."
+}
