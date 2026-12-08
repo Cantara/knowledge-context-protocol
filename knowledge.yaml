@@ -69,7 +69,7 @@ units:
     triggers: [ spec, specification, fields, validation, conformance, yaml, format ]
     content_hash:
       algorithm: sha256
-      value: 0517479dc1c923c4f5ad0e1d3206f433f309679110fbca4c043de1636c702e44
+      value: 2b9f38a53dcc64f184222f956f888ecbc9f0669d0d244d0869932589ddc49d4e
 
   - id: proposal
     path: PROPOSAL.md

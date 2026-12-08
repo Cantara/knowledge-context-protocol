@@ -13,7 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [0.33.0] — 2026-12-08 — Signature envelope and algorithm registry (RFC-0032, Track A)
 
 **Tooling version:** `0.33.0` | **Prior:** `0.32.8` (2026-12-08). **Spec version (`kcp_version`)
-unchanged at `"0.32"`** — see "Why no spec version bump" below.
+bumped to `"0.33"`** — see "Why `kcp_version` bumped" below.
 
 Promotes [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md) (drafted and
 implemented across PRs A2–A6 earlier this session) from RFC text into SPEC.md §3.2, §16.2 and
@@ -43,15 +43,35 @@ a new §16.2a, and closes out RFC-0032's own Track A implementation series.
   some verifiers and rejected by others (RFC-0032 §1.3, §9.2). An allowlist entry matching on
   `key_id` and `public_key` but naming a different `algorithm` no longer grants standing.
 
-### Why no spec version bump
+### Why `kcp_version` bumped
 
 Track A changes how a signature is *verified*, not the shape of anything a manifest author
-writes — no new manifest field, no new `kcp_version` value a manifest declares. PRs A2–A6
-already shipped this verification behavior across all four runners (TypeScript bridge, CLI,
-Python bridge, Java bridge) without a `kcp_version` bump; this release keeps that precedent
-for the SPEC.md promotion itself. The RFC's own draft estimate of a `v0.34` target assumed a
-different release order (RFC-0031 first, at `v0.33`); since RFC-0031 remains in Draft, that
-assumption no longer applies, and no spec version is claimed here.
+writes — no new manifest field, no new `kcp_version` value a manifest needs to declare. PRs
+A2–A6 already shipped this verification behavior across all four runners (TypeScript bridge,
+CLI, Python bridge, Java bridge) without a `kcp_version` bump, and a manifest still declaring
+`kcp_version: "0.32"` verifies identically after this release (`"0.32"` stays in every
+`KNOWN_KCP_VERSIONS` set).
+
+`kcp_version` moved to `"0.33"` anyway, as a side effect of this repo's version-lockstep CI
+gate (`cli/src/consistency.test.ts`), not as a decision about Track A's manifest surface.
+This release's **tooling** version bumps to `0.33.0` — a minor bump, because "new
+registry-based verification mechanism" is more than a patch — and the lockstep gate requires
+`SPEC.md`'s `**Version:**` banner to track the tooling release's minor, and
+`knowledge.yaml`'s own `kcp_version` to track that banner. Once the tooling bump was minor,
+`SPEC.md` and the schema/validator version sets followed, additively, whether or not Track A
+itself wanted a new spec version. `cli/src/consistency.test.ts` enforces that the numbers
+agree; it does not and cannot check that this paragraph agrees with them, which is why this
+section exists.
+
+**Collision with RFC-0031:** this consumes the `"0.33"` value that RFC-0031 (still Draft)
+names as its own "Version target" for its unrelated, not-yet-implemented `charter` addition
+(§4.3d). RFC-0031 was not touched by this release and still says `0.33`; whoever picks it up
+next will need a new target version. Flagged here so it is not rediscovered independently.
+
+The RFC's own draft estimate of a `v0.34` target assumed a different release order (RFC-0031
+first, at `v0.33`); since RFC-0031 remains in Draft, that assumption didn't hold, and the
+version actually claimed at promotion is `v0.33` (SPEC.md §16.5's C23–C25 line is tagged
+accordingly).
 
 ### Promoted
 

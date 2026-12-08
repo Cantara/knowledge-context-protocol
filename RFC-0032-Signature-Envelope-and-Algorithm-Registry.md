@@ -1,9 +1,9 @@
 # RFC-0032: Signature Envelope and Algorithm Registry
 
-**Status:** Accepted — promoted to SPEC.md §3.2, §16.2, §16.2a and §16.5 (C23–C25) by Track A PR A7. Two adversarial reviews ran on 2026-12-08 (style/consistency and correctness); findings resolved, see Review Log. Track A registers no new algorithm — `EdDSA` remains the only entry — and introduces no kcp_version bump: every well-formed `EdDSA` envelope and every existing allowlist file verify exactly as before; the strict-parsing and allowlist-binding changes affect only malformed or legacy inputs (see CHANGELOG.md).
+**Status:** Accepted — promoted to SPEC.md §3.2, §16.2, §16.2a and §16.5 (C23–C25) by Track A PR A7. Two adversarial reviews ran on 2026-12-08 (style/consistency and correctness); findings resolved, see Review Log. Track A registers no new algorithm — `EdDSA` remains the only entry — and defines no new manifest field: every well-formed `EdDSA` envelope and every existing allowlist file verify exactly as before; the strict-parsing and allowlist-binding changes affect only malformed or legacy inputs. `kcp_version` moved to `"0.33"` at promotion anyway, as a side effect of this repo's version-lockstep CI gate tracking the tooling release's minor bump, not because Track A itself claims new manifest surface (see CHANGELOG.md, "Why `kcp_version` bumped"). That value collides with RFC-0031's own stated "Version target: 0.33" for an unrelated addition — RFC-0031 will need a new target when it is next picked up.
 **Author:** Thor Henning Hetland (eXOReaction AS)
 **Created:** 2026-12-08
-**Promoted:** SPEC.md §3.2, §16.2, §16.2a, §16.5 (no kcp_version bump — see Status above)
+**Promoted:** SPEC.md §3.2, §16.2, §16.2a, §16.5 (`kcp_version` moved to `"0.33"` at promotion, as a version-lockstep side effect — see Status above)
 **Depends on:** RFC-0004 (Trust and Compliance), RFC-0018 (Trusted Render Pipeline), RFC-0019 (Unit Content Integrity and Origin Evidence)
 **Amends:** RFC-0018 (§2 threat model adds T12; §4.2 signature mechanism replaced; §9 allowlist format), RFC-0004 (signing profile note), RFC-0019 and RFC-0022 (wording: "detached JWS" becomes "detached signature"; the RFC-0022 signer pin binds the algorithm). This RFC's own C23–C25 (§10) are new conformance clauses, not an RFC-0018 amendment; they land in SPEC.md §16.5 at promotion (§12.2, applied by PR A7). SPEC.md §3.2, §16.2 and §16.5 changed at promotion (§12.2, applied by PR A7).
 **Related:** RFC-0024 (Serving Endpoint Binding), RFC-0003 (Federation)
@@ -875,8 +875,10 @@ envelope".
 binding rule of §5.3 and the rules of §6 of this RFC.
 
 **§16.5:** C23, C24 and C25 as in §10; the introductory sentence gains
-"and C23–C25 (RFC-0032, v0.34)". The line "threat-model reference
-(T1–T8)" in the §16 introduction should point at the later rows as well.
+"and C23–C25 (RFC-0032, v0.33)" — `v0.34` was this draft's estimate under a release order
+where RFC-0031 shipped first at `v0.33`; PR A7's own review adjusted this to the version
+actually claimed at promotion. The line "threat-model reference (T1–T8)" in the §16
+introduction should point at the later rows as well.
 
 ---
 
