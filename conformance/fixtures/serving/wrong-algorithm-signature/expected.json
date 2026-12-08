@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "Signature is cryptographically VALID (a real ECDSA P-256 key over the manifest bytes) but the key itself is not Ed25519, despite the .sig file's algorithm field dishonestly claiming \"EdDSA\" (RFC-0018 S4.2 MTI). A bridge that only checks the declared algorithm STRING, without confirming the key's actual type, would accept this and is non-conformant -- this is exactly the gap found in the TypeScript bridge on 2026-12-08 (fixed, see integrity.ts's asymmetricKeyType check) before this fixture existed."
+}

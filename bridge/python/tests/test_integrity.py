@@ -4,7 +4,11 @@ import json
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key as generate_rsa_key
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kcp.model import ContentHash, KnowledgeUnit
 
@@ -135,6 +139,54 @@ class TestVerifyManifestSignature:
         manifest_path = tmp_path / "knowledge.yaml"
         manifest_path.write_text("project: x\n")
         manifest_path.with_name(manifest_path.name + ".sig").write_text(": not valid yaml : :")
+
+        status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
+        assert status.tier == "failed"
+
+    def test_fails_closed_on_cryptographically_valid_non_eddsa_signature(self, tmp_path):
+        # RFC-0018 S4.2 makes EdDSA the only mandatory-to-implement algorithm. A manifest
+        # "signed" with an otherwise-valid ECDSA P-256 signature must never reach "known"
+        # or "trusted", even though the cryptography itself checks out, and even though
+        # the .sig file dishonestly claims algorithm: EdDSA -- the declared algorithm field
+        # is attacker-controlled, so the actual key type must be checked too. This is the
+        # same gap found and fixed in the TypeScript bridge on 2026-12-08
+        # (bridge/typescript/src/integrity.ts): Python's isinstance(Ed25519PublicKey) check
+        # already closes it here, confirmed by this test.
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_text("project: x\n")
+        manifest_bytes = manifest_path.read_bytes()
+
+        private_key = ec.generate_private_key(ec.SECP256R1())
+        public_key = private_key.public_key()
+        signature = private_key.sign(manifest_bytes, ec.ECDSA(hashes.SHA256()))
+        public_key_der = public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        sig = {
+            "key_id": "p256-key-1",
+            "algorithm": "EdDSA",  # claimed algorithm; the key itself is P-256, not Ed25519
+            "public_key": base64.b64encode(public_key_der).decode("ascii"),
+            "signature": base64.b64encode(signature).decode("ascii"),
+        }
+        manifest_path.with_name(manifest_path.name + ".sig").write_text(json.dumps(sig))
+
+        status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
+        assert status.tier == "failed"
+
+    def test_fails_closed_when_algorithm_field_declares_non_eddsa_value(self, tmp_path):
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_text("project: x\n")
+        manifest_bytes = manifest_path.read_bytes()
+
+        private_key = generate_rsa_key(public_exponent=65537, key_size=2048)
+        public_key = private_key.public_key()
+        signature = private_key.sign(manifest_bytes, padding.PKCS1v15(), hashes.SHA256())
+        public_key_der = public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        sig = {
+            "key_id": "rsa-key-1",
+            "algorithm": "RS256",
+            "public_key": base64.b64encode(public_key_der).decode("ascii"),
+            "signature": base64.b64encode(signature).decode("ascii"),
+        }
+        manifest_path.with_name(manifest_path.name + ".sig").write_text(json.dumps(sig))
 
         status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
         assert status.tier == "failed"
