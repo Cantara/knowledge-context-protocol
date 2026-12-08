@@ -10,6 +10,85 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [0.33.0] — 2026-12-08 — Signature envelope and algorithm registry (RFC-0032, Track A)
+
+**Tooling version:** `0.33.0` | **Prior:** `0.32.8` (2026-12-08). **Spec version (`kcp_version`)
+bumped to `"0.33"`** — see "Why `kcp_version` bumped" below.
+
+Promotes [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md) (drafted and
+implemented across PRs A2–A6 earlier this session) from RFC text into SPEC.md §3.2, §16.2 and
+a new §16.2a, and closes out RFC-0032's own Track A implementation series.
+
+### What changed
+
+- **Algorithm-agnostic, registry-based signature verification.** SPEC.md §3.2's "Signature
+  profile" paragraph and §16.2's tier table now describe the signature envelope and its
+  algorithm in terms of the KCP Signature Algorithm Registry (new §16.2a), not as "a detached
+  JWS" with "other JWS algorithms MAY be supported" — wording no implementation had ever
+  matched. New conformance clauses **C23** (envelope + registry), **C24** (allowlist binding
+  on `key_id` + `algorithm` + `public_key`, not `key_id` + `public_key` alone) and **C25**
+  (`additional_signatures`) are added at §16.5.
+- **`EdDSA` remains the only registered algorithm.** This is not post-quantum support and adds
+  no new cryptographic strength — every signature produced or accepted anywhere in this
+  ecosystem is still Ed25519. The registry mechanism makes adding a second algorithm a
+  one-row, every-verifier-agrees change; it does not add one.
+- **No behavior change for any well-formed manifest.** Every envelope `kcp sign` has ever
+  written, and every existing `~/.kcp/trusted-keys.yaml` allowlist entry (with or without an
+  `algorithm` field), verifies to the exact same trust tier as before. This was already true
+  as of PRs A2–A6; this release only makes SPEC.md say so.
+- **Strict parsing and allowlist-binding changes affect only malformed or legacy inputs.**
+  A `.sig` file with a repeated JSON member, an absent `key_id`, non-canonical base64, a byte
+  order mark, YAML-only syntax, or a malformed `additional_signatures` entry — none of which
+  `kcp sign` has ever produced — now fails closed (`failed` tier) instead of being accepted by
+  some verifiers and rejected by others (RFC-0032 §1.3, §9.2). An allowlist entry matching on
+  `key_id` and `public_key` but naming a different `algorithm` no longer grants standing.
+
+### Why `kcp_version` bumped
+
+Track A changes how a signature is *verified*, not the shape of anything a manifest author
+writes — no new manifest field, no new `kcp_version` value a manifest needs to declare. PRs
+A2–A6 already shipped this verification behavior across all four runners (TypeScript bridge,
+CLI, Python bridge, Java bridge) without a `kcp_version` bump, and a manifest still declaring
+`kcp_version: "0.32"` verifies identically after this release (`"0.32"` stays in every
+`KNOWN_KCP_VERSIONS` set).
+
+`kcp_version` moved to `"0.33"` anyway, as a side effect of this repo's version-lockstep CI
+gate (`cli/src/consistency.test.ts`), not as a decision about Track A's manifest surface.
+This release's **tooling** version bumps to `0.33.0` — a minor bump, because "new
+registry-based verification mechanism" is more than a patch — and the lockstep gate requires
+`SPEC.md`'s `**Version:**` banner to track the tooling release's minor, and
+`knowledge.yaml`'s own `kcp_version` to track that banner. Once the tooling bump was minor,
+`SPEC.md` and the schema/validator version sets followed, additively, whether or not Track A
+itself wanted a new spec version. `cli/src/consistency.test.ts` enforces that the numbers
+agree; it does not and cannot check that this paragraph agrees with them, which is why this
+section exists.
+
+**Collision with RFC-0031:** this consumes the `"0.33"` value that RFC-0031 (still Draft)
+names as its own "Version target" for its unrelated, not-yet-implemented `charter` addition
+(§4.3d). RFC-0031 was not touched by this release and still says `0.33`; whoever picks it up
+next will need a new target version. Flagged here so it is not rediscovered independently.
+
+The RFC's own draft estimate of a `v0.34` target assumed a different release order (RFC-0031
+first, at `v0.33`); since RFC-0031 remains in Draft, that assumption didn't hold, and the
+version actually claimed at promotion is `v0.33` (SPEC.md §16.5's C23–C25 line is tagged
+accordingly).
+
+### Promoted
+
+- RFC-0032 marked **Accepted**, promoted to SPEC.md §3.2, §16.2, §16.2a (new) and §16.5.
+
+### Tooling
+
+- Version strings bumped to `0.33.0` (a minor bump: new registry/algorithm-agnostic
+  verification mechanism, not a patch) across `cli/`, `bridge/typescript/`, `bridge/java/`,
+  `bridge/python/`, `shared/` — `package.json`/`pom.xml`/`pyproject.toml`, the three
+  `package-lock.json` files, `cli.ts`'s help banner, and `render.ts`'s `RENDERER_VERSION`
+  constant. No code behavior changed in this release; Track A's verification logic landed in
+  PRs A2–A6. Not tagged or published here — version numbers only; tagging and publishing are
+  a separate, human-reviewed release step.
+
+---
+
 ## [0.30.2] — 2026-07-28 — Documentation current at v0.30
 
 A documentation release. No spec surface changes: `SPEC.md` stays at 0.30, the schema and

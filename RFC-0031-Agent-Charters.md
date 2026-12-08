@@ -1,7 +1,11 @@
 # RFC-0031: Agent Charters on `kind: knowledge`
 
 **Status:** Draft
-**Version target:** 0.33 (§4.3d addition)
+**Version target:** 0.33 (§4.3d addition) — **stale as of 2026-12-08:** RFC-0032 Track A
+(PR A7) consumed `"0.33"` for its own SPEC.md promotion, via this repo's version-lockstep
+CI gate tracking a tooling minor bump, not because it adds manifest surface (see
+CHANGELOG.md's `[0.33.0]` entry). This RFC still has no shipped manifest-field addition, so
+its actual version target must be re-set to whatever is next when it is picked up.
 **Related:** SPEC.md §4.3a (`kind`, the default-kind rule, unknown-kind handling, `action_scope`), §4.3b (`steps`), §4.3c (`load_eligible`), §4.17 (`authority` — the unit-level action/permission block), §4.23 (`authority_level`), §3.13 (`grant_ceiling`, the multi-source minimum), §3.14 (escalation and grant requests). RFC-0027 (Playbooks) — this RFC explains why an Agent is *not* a playbook. RFC-0028 (Eligibility Grants) — a charter is not an eligibility grant and never becomes one. RFC-0029 / RFC-0030 (skill- and playbook-level prohibitions) — `charter.scope.never` is a *declaration*, not an `action_scope.deny`, and the difference is load-bearing.
 
 ## What This RFC Proposes

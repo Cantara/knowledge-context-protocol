@@ -1,11 +1,11 @@
 # RFC-0032: Signature Envelope and Algorithm Registry
 
-**Status:** Draft — for design review. Two adversarial reviews ran on 2026-12-08 (style/consistency and correctness); findings resolved, see Review Log. §1 describes what the implementations do today (checked against the code at `0597920`, see Appendix A). §3–§8 describe proposed behaviour that no implementation has yet.
+**Status:** Accepted — promoted to SPEC.md §3.2, §16.2, §16.2a and §16.5 (C23–C25) by Track A PR A7. Two adversarial reviews ran on 2026-12-08 (style/consistency and correctness); findings resolved, see Review Log. Track A registers no new algorithm — `EdDSA` remains the only entry — and defines no new manifest field: every well-formed `EdDSA` envelope and every existing allowlist file verify exactly as before; the strict-parsing and allowlist-binding changes affect only malformed or legacy inputs. `kcp_version` moved to `"0.33"` at promotion anyway, as a side effect of this repo's version-lockstep CI gate tracking the tooling release's minor bump, not because Track A itself claims new manifest surface (see CHANGELOG.md, "Why `kcp_version` bumped"). That value collides with RFC-0031's own stated "Version target: 0.33" for an unrelated addition — RFC-0031 will need a new target when it is next picked up.
 **Author:** Thor Henning Hetland (eXOReaction AS)
 **Created:** 2026-12-08
-**Target version:** v0.34 (assumed: v0.33 is the target of RFC-0031; renumber if the release order changes)
+**Promoted:** SPEC.md §3.2, §16.2, §16.2a, §16.5 (`kcp_version` moved to `"0.33"` at promotion, as a version-lockstep side effect — see Status above)
 **Depends on:** RFC-0004 (Trust and Compliance), RFC-0018 (Trusted Render Pipeline), RFC-0019 (Unit Content Integrity and Origin Evidence)
-**Amends:** RFC-0018 (§2 threat model adds T12; §4.2 signature mechanism replaced; §9 allowlist format), RFC-0004 (signing profile note), RFC-0019 and RFC-0022 (wording: "detached JWS" becomes "detached signature"; the RFC-0022 signer pin binds the algorithm). This RFC's own C23–C25 (§10) are new conformance clauses, not an RFC-0018 amendment; they land in SPEC.md §16.5 at promotion (§12.2). SPEC.md §3.2, §16.2 and §16.5 change at promotion (§12.2), not in this draft.
+**Amends:** RFC-0018 (§2 threat model adds T12; §4.2 signature mechanism replaced; §9 allowlist format), RFC-0004 (signing profile note), RFC-0019 and RFC-0022 (wording: "detached JWS" becomes "detached signature"; the RFC-0022 signer pin binds the algorithm). This RFC's own C23–C25 (§10) are new conformance clauses, not an RFC-0018 amendment; they land in SPEC.md §16.5 at promotion (§12.2, applied by PR A7). SPEC.md §3.2, §16.2 and §16.5 changed at promotion (§12.2, applied by PR A7).
 **Related:** RFC-0024 (Serving Endpoint Binding), RFC-0003 (Federation)
 
 ---
@@ -826,19 +826,26 @@ new algorithm, would leave it untested until then.
 | RFC-0022 §1.1, §2.1 | "detached JWS" becomes "detached signature"; the signer pin requires the allowlist entry to match on `key_id`, `algorithm` and `public_key`. |
 | RFC-0004 promotion note | Pointer to this RFC. |
 
-Passages whose meaning changes say that they were revised by this RFC,
-that it is a draft, and which parts are not implemented yet. The plain
-wording corrections ("JWS" to "detached signature") carry no marker.
+Passages whose meaning changes said that they were revised by this RFC,
+that it was a draft, and which parts were not implemented yet. The plain
+wording corrections ("JWS" to "detached signature") carry no marker. Now
+that this RFC is promoted (§12.2, by PR A7), those per-passage revision
+notes read as historical markers of *when* the wording changed, not as a
+live caveat — the strict parsing, allowlist binding and
+`additional_signatures` mechanisms they once flagged as proposals are
+implemented (Track A, PRs A2–A6) and normative (SPEC.md §16.2a).
 
-These edits run ahead of SPEC.md, which keeps the earlier wording until
+These edits ran ahead of SPEC.md, which kept the earlier wording until
 promotion (§12.2). Earlier RFCs in this series recorded their amendments
 in their own text and left the amended documents alone until the release
 that promoted them. If that is preferred here, the four files can be
 restored without touching this document.
 
-### 12.2 To apply at promotion (SPEC.md)
+### 12.2 Applied at promotion (SPEC.md, PR A7)
 
-SPEC.md is not changed by this draft. Proposed text:
+Applied by PR A7 (Track A, the final PR in this RFC's implementation
+series). Text as proposed below, applied verbatim except where PR A7's
+own review process adjusted a cross-reference:
 
 **§3.2, "Signature profile" paragraph — replace with:**
 
@@ -868,8 +875,10 @@ envelope".
 binding rule of §5.3 and the rules of §6 of this RFC.
 
 **§16.5:** C23, C24 and C25 as in §10; the introductory sentence gains
-"and C23–C25 (RFC-0032, v0.34)". The line "threat-model reference
-(T1–T8)" in the §16 introduction should point at the later rows as well.
+"and C23–C25 (RFC-0032, v0.33)" — `v0.34` was this draft's estimate under a release order
+where RFC-0031 shipped first at `v0.33`; PR A7's own review adjusted this to the version
+actually claimed at promotion. The line "threat-model reference (T1–T8)" in the §16
+introduction should point at the later rows as well.
 
 ---
 

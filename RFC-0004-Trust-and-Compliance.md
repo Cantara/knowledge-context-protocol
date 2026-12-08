@@ -28,7 +28,7 @@ The following proposals from this RFC have been promoted to the core specificati
 | `compliance.restrictions` | v0.7 | Level 3 | Processing restriction vocabulary (`no_ai_training`, `no-external-llm`, etc.). |
 
 **Still RFC-only (not yet promoted):**
-- ~~`trust.content_integrity`~~ — **promoted to SPEC.md §3.2 in v0.16**, activated by the trusted render pipeline (RFC-0018), with `EdDSA` (Ed25519, RFC 8037) profiled as the mandatory-to-implement JWS algorithm. Revised by [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md) (Draft): `signing.method: jws` denotes KCP's detached JSON signature envelope (`<manifest>.sig`), which is not an RFC 7515 serialization, and signature algorithms come from a closed registry in which `EdDSA` is the only entry.
+- ~~`trust.content_integrity`~~ — **promoted to SPEC.md §3.2 in v0.16**, activated by the trusted render pipeline (RFC-0018), with `EdDSA` (Ed25519, RFC 8037) profiled as the mandatory-to-implement algorithm. Revised by [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md), now promoted to SPEC.md §3.2/§16.2a (Track A, PR A7): `signing.method: jws` denotes KCP's detached JSON signature envelope (`<manifest>.sig`), which is not an RFC 7515 serialization, and signature algorithms come from a closed registry in which `EdDSA` is the only entry.
 - ~~`trust.audit.provides_access_receipts` / `receipt_format`~~ — **promoted to SPEC.md §3.2 in v0.23**. Declares that the source issues verifiable access receipts and their format (`jws`, `vc`, or a format-spec URL). Advisory — a capability of the source, not a requirement on the agent.
 - ~~`trust.agent_requirements`~~ — **promoted to SPEC.md §3.2 in v0.22** (`require_attestation`, `trusted_providers`, `attestation_url`, `attestation_jwks`, plus `propagate_to_governed` for `governs`-edge policy propagation, resolving [#47](https://github.com/Cantara/knowledge-context-protocol/issues/47)). Conformance C19 (renderer surfaces, never attests), C20 (bridge gates restricted-unit content on presented credential), C21 (`governs` propagation). KCP declares; agents attest.
 - ~~`trust.provenance.publisher_did`~~ — **promoted to SPEC.md §3.2 in v0.23**. A W3C DID for the publisher, complementing `publisher`/`publisher_url` with a cryptographically resolvable identity. Advisory — KCP declares it; DID resolution is the agent's.
@@ -84,7 +84,7 @@ trust:                              # OPTIONAL root-level block
     signing:
       enabled: true
       method: jws                   # jws | http_signature (RFC 9421) — "jws" is a historical label for KCP's
-                                     # detached signature envelope, not an RFC 7515 serialization; see RFC-0032 (Draft)
+                                     # detached signature envelope, not an RFC 7515 serialization; see SPEC.md §16.2a
       verification_url: "https://acme.com/.well-known/kcp-signing-key"
       key_id: "key-2026-02"
 
@@ -170,7 +170,7 @@ units:
 | `manifest_hash.algorithm` | REQUIRED if `manifest_hash` present | Hash algorithm: `sha256`, `sha384`, or `sha512`. |
 | `manifest_hash.value` | REQUIRED if `manifest_hash` present | Hex-encoded hash value. |
 | `signing.enabled` | OPTIONAL | Whether content signing is active. Default: `false`. |
-| `signing.method` | REQUIRED if enabled | `jws` or `http_signature` (RFC 9421). **Revised by [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md) (Draft):** `jws` denotes KCP's detached signature envelope (`<manifest>.sig`), not an RFC 7515 serialization. |
+| `signing.method` | REQUIRED if enabled | `jws` or `http_signature` (RFC 9421). **Revised by [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md), now promoted to SPEC.md §3.2/§16.2a (Track A, PR A7):** `jws` denotes KCP's detached signature envelope (`<manifest>.sig`), not an RFC 7515 serialization. |
 | `signing.verification_url` | RECOMMENDED if enabled | URL where the signing key or JWKS can be retrieved. |
 | `signing.key_id` | OPTIONAL | Identifier for the specific key used. |
 
