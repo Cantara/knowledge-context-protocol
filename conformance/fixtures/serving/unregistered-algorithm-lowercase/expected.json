@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "RFC-0032 §5.2: comparison of `algorithm` is exact and case-sensitive -- `eddsa`, `ED25519` and `Ed25519` are not registered names; only the literal `EdDSA` is. All four implementations already compare with exact string equality (JS `!==`, Python `!=`, Java `.equals`) today, so lower-case `eddsa` is already refused everywhere without any code change."
+}

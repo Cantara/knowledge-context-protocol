@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "The .sig file's `algorithm` member is the JSON number 7, not a string. RFC-0032 §3.3 rule 6 makes a non-string `algorithm` malformed at parse time; today's four implementations don't have that specific rule yet, but each one's equality check against the literal string \"EdDSA\" is never true for a number (JS `7 !== \"EdDSA\"`, Python `7 != \"EdDSA\"`, Java `\"EdDSA\".equals(\"7\")` after coercion to string), so `server_startup: refused` already holds everywhere without any code change."
+}

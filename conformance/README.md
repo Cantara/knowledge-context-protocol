@@ -1,7 +1,7 @@
 # KCP Conformance Test Suite
 
 Shared fixtures and expected outcomes for verifying that KCP implementations produce
-consistent results across languages, at two different layers:
+consistent results across languages, at three different layers:
 
 - **Parsing/validation** (`fixtures/level1`, `level2`, `level3`, `edge-cases`, ...): do
   the three parsers agree on whether a given manifest is valid?
@@ -9,6 +9,11 @@ consistent results across languages, at two different layers:
   a separate published artifact with its own independent verification logic — agree on
   what they will actually hand to a connected agent? This layer exists because the two
   questions are NOT the same — see "Why a separate `serving/` layer" below.
+- **Signature algorithm registry and vectors** (`registry/`, `vectors/signature/`,
+  `vectors/envelope/`): the closed, machine-readable list of signature algorithms a
+  conforming verifier may accept (RFC-0032 §4), and function-level ground truth for
+  the per-language signature-verification and envelope-parsing unit tests that consume
+  it. See "Signature algorithm registry and vectors (RFC-0032)" below.
 
 ## Structure
 
@@ -20,7 +25,20 @@ conformance/
     level3/    — adds trust, auth.methods, compliance, delegation
     edge-cases/ — unicode IDs, empty units, path traversal, unknown versions
     serving/   — RFC-0018/0019 signature + content_hash + NEVER_LOAD_KINDS gating
-                 at the bridges' actual read_resource/get_unit serving path
+                 at the bridges' actual read_resource/get_unit serving path, plus
+                 RFC-0032 algorithm-registry closure (signature envelopes naming an
+                 unregistered algorithm)
+  registry/
+    signature-algorithms.json — the KCP Signature Algorithm Registry (RFC-0032 §4):
+                 the complete, closed list of `algorithm` names a conforming verifier
+                 may accept in a <manifest>.sig envelope. Currently one row: EdDSA.
+  vectors/
+    signature/  — function-level signature-verification vectors (valid/invalid
+                 message+key+signature triples), consumed by a unit test in each
+                 implementation (not yet wired up — see below)
+    envelope/   — function-level envelope-parsing vectors (raw, base64-encoded
+                 <manifest>.sig byte sequences, valid/malformed), one per RFC-0032
+                 §3.3/§6.2 strictness rule
   runners/
     java/      — standalone Java runner using KcpParser + KcpValidator;
                  serving conformance lives as a JUnit test instead (see below)
@@ -170,6 +188,48 @@ Each scenario is a directory under `fixtures/serving/<scenario-name>/` containin
   `server_startup` is `"ok"`; a bridge that correctly refuses at startup has nothing
   left to read. Each entry in `reads` is `"served"` or `"refused"`.
 
+  **Optional fields added by RFC-0032 (PR A2 — schema only, no runner reads them
+  yet):**
+
+  ```json
+  {
+    "server_startup": "ok",
+    "signature_tier": "trusted",
+    "reads": { "<unit_id>": "served" },
+    "requires": ["signature:ML-DSA-65-Ed25519"],
+    "if_unsupported": { "server_startup": "refused", "reads": {} }
+  }
+  ```
+
+  - `signature_tier` (optional, `"trusted" | "known" | "unsigned"`) — the manifest's
+    verified trust tier (RFC-0018 §4 / RFC-0032 §5.4), distinct from `server_startup`.
+    A bridge only refuses to start on tier `failed`; `trusted`, `known` and `unsigned`
+    all serve, so `server_startup: "ok"` alone can't distinguish a signature that
+    verified-but-wasn't-allowlisted (`known`) from one that did (`trusted`). Needed to
+    test RFC-0032 C24 (allowlist binding on `key_id` + `algorithm` + `public_key`
+    together, not `key_id` + `public_key` alone) — no runner exposes this at its real
+    entry point yet, so no fixture in this PR sets it; it lands with the per-language
+    PRs that add the observation point, alongside the fixtures that need it (e.g. an
+    allowlist entry whose `algorithm` doesn't match the signature's).
+  - `requires` (optional, array of strings, e.g. `"signature:<algorithm-name>"`) —
+    capabilities a runner must have to be held to the main expectation at all. A
+    runner that lacks a required capability must produce `if_unsupported`'s outcome
+    instead of failing. Lets a fixture for an algorithm only some runners implement
+    land before every runner implements it (RFC-0032 §4.6) — not used by any fixture
+    in this PR, since Track A registers only `EdDSA`, which every gated runner already
+    implements unconditionally.
+  - `if_unsupported` (optional, same shape as the top level minus `requires`) — the
+    expected outcome for a runner that declares it lacks a capability named in
+    `requires`. May differ from the main expectation only in `server_startup` and
+    `signature_tier`, never in `reads` (a fixture whose `reads` would differ between a
+    supporting and a non-supporting runner tests two different things and should be
+    two fixtures).
+
+  All three fields are optional and absent from every fixture already committed
+  before this PR and from every fixture this PR adds; omitting them means exactly
+  what an absent field always meant here — this PR changes the schema, not any
+  runner's behaviour or any existing fixture's meaning.
+
 ### Running the tests
 
 Each bridge's own test command now runs this suite as part of its normal run (see
@@ -277,3 +337,165 @@ already enforced this correctly (RFC-0019 §3.3) and is unaffected; only the
 startup-time, whole-manifest check changes. `kcp validate` and `kcp sign`, which rely
 on that same disk recompute to catch a stale hash *before* signing, are unaffected —
 they still call `validate()` with the default (`true`).
+
+### New fixture category, 2026-12-08 (PQC design review, PR A2): `unregistered-algorithm-*`
+
+RFC-0032 §4.1 makes the signature algorithm registry closed: an `algorithm` string
+that is not a row in `registry/signature-algorithms.json` MUST be rejected. Six
+fixtures pin this today, with **no code change** — every one of the four runners
+already refuses on the `algorithm` string, by a cruder ad hoc check (`=== "EdDSA"` /
+`!= "EdDSA"` / `.equals("EdDSA")`), before RFC-0032's own named parse rules exist in
+any implementation:
+
+- `unregistered-algorithm-made-up-name` — a fictitious name (`FOOBAR`)
+- `unregistered-algorithm-lowercase` — `eddsa` (registry comparison is case-sensitive)
+- `unregistered-algorithm-missing` — the `algorithm` member is absent entirely
+- `unregistered-algorithm-null` — `algorithm: null`
+- `unregistered-algorithm-number` — `algorithm` is a JSON number, not a string
+- `unregistered-algorithm-test-row` — `algorithm: "X-KCP-TEST"`, the synthetic row
+  name used only in the dispatch unit-test vectors
+  (`vectors/signature/dispatch-synthetic-row.json`); this fixture is the serving-level
+  proof that the synthetic row is not reachable in any production binary
+
+Each was verified, before being committed, to already pass on all four gated runners
+(TypeScript bridge, CLI, Python, Java) exactly as they exist on `main` — see each
+fixture's own `expected.json` `_note` for the specific reasoning. Per RFC-0032 §10,
+closing the gap between "refused by a cruder check" and "refused by RFC-0032's own
+parse rules" (strict JSON parsing, exact-length checks from the registry row, etc.) is
+per-language work for PRs A3–A5, not this one.
+
+Two fixtures from the PQC design review's planned list are deliberately **not**
+included here; see "What this PR does not do" below.
+
+## Signature algorithm registry and vectors (RFC-0032)
+
+Added 2026-12-08, PR A2 ("conformance scaffolding") of the PQC design review's Track
+A (`.claude/pqc-design/design-v1.md` §10 — algorithm agility, no post-quantum
+algorithm). **This PR is data/scaffolding only: it changes no verifier's behaviour.**
+It adds the shared registry file, two layers of function-level vectors, the six
+`unregistered-algorithm-*` serving fixtures above, and the `expected.json` schema
+fields documented above. Nothing in `bridge/`, `cli/src/render.ts`, or `shared/` was
+touched.
+
+### `registry/signature-algorithms.json`
+
+The KCP Signature Algorithm Registry (RFC-0032 §4): the complete, closed list of
+`algorithm` names a conforming verifier may accept in a `<manifest>.sig` envelope.
+Structure and field meanings are normative in RFC-0032 §4.2; the file itself is
+exactly RFC-0032 §4.3's JSON block — a bare array of rows:
+
+```json
+[
+  {
+    "name": "EdDSA",
+    "quantum_safe": false,
+    "spki_prefix_hex": "302a300506032b6570032100",
+    "public_key_len": 44,
+    "signature_len": 64,
+    "construction": "ed25519-pure",
+    "params": {}
+  }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | The exact `algorithm` string, compared byte-for-byte, case-sensitive. |
+| `quantum_safe` | Boolean. RFC-0032 attaches no behaviour to it in this PR; present so the schema doesn't change when a later RFC needs it. |
+| `spki_prefix_hex` | Constant bytes the decoded `public_key` MUST start with. |
+| `public_key_len` | Exact length in bytes of the decoded `public_key`. |
+| `signature_len` | Exact length in bytes of the decoded `signature`. |
+| `construction` | One identifier from a closed set of verification procedures (RFC-0032 §4.4). Today: `ed25519-pure` only. |
+| `params` | Constants for the construction. Empty for `ed25519-pure`. |
+
+This file is the **normative, machine-readable** form the RFC describes as "planned"
+(RFC-0032 §4.2) and, per §4.5, each implementation's eventual job is to keep its own
+constant table and have a unit test assert that table equals this file row by row for
+every row it claims to support — an implementation MUST NOT load this file from disk
+or the network at runtime. No per-language table exists yet (that is PRs A3–A5); this
+PR only adds the shared file itself, with the one row that matches what every
+implementation already does today. **It contains no post-quantum row** — Track B
+(RFC-0033, not part of this repository's accepted plan yet) would add one.
+
+### `vectors/signature/*.json` — function-level signature vectors
+
+Each file is `{ vectors: [ { name, algorithm, construction, message_b64, public_key,
+signature, expect: "valid" | "invalid", source }, ... ] }`. Decode the base64 fields
+and feed them to the construction named (today, only `ed25519-pure`: plain Ed25519
+verification, RFC 8032 §5.1.7, no context, no pre-hash). `expect: "valid"` means
+verification MUST succeed; `"invalid"` means it MUST fail — these are
+cryptographic-verification vectors, assuming the envelope already parsed, not
+parse-time vectors (see `vectors/envelope/` for those).
+
+- `eddsa.json` — one real, already-committed signature (the same key/signature as
+  `fixtures/serving/clean-signed/`) plus three negative mutations (tampered
+  signature, wrong message, truncated signature) and one freshly generated
+  second-key signature used by `vectors/envelope/strict-parsing.json`'s
+  `valid-additional-signatures-clean` vector. Every vector was verified against
+  `node:crypto` while this file was written (see the generation note in the file
+  itself); no implementation runs this file as a test yet — that is PRs A3–A5.
+- `dispatch-synthetic-row.json` — the RFC-0032 §10 "Dispatch test": a **test-only**
+  registry row (`X-KCP-TEST`, byte-identical to the real `EdDSA` row under another
+  name) that MUST NOT exist in any production table, with three cases proving (1) a
+  candidate verifies under a table that has this row and not under the production
+  table (dispatch is by name), and (2) the same candidate is refused once the
+  test-only row's `signature_len` is changed from 64 to 63 even though the signature
+  bytes are unchanged (the row's declared constants are what's enforced, not a
+  hardcoded length). `fixtures/serving/unregistered-algorithm-test-row/` is the
+  serving-level confirmation that no real binary has this row reachable today.
+
+### `vectors/envelope/*.json` — function-level envelope-parsing vectors
+
+`strict-parsing.json` is `{ vectors: [ { name, expect: "valid" | "malformed", rule,
+note, sig_file_base64 }, ... ] }`. Each vector is the exact, base64-encoded raw byte
+content of a hypothetical `<manifest>.sig` file — decode it to raw bytes and feed
+those bytes directly to the parser under test; do **not** re-encode or re-interpret
+as UTF-8 text first, since several vectors are deliberately not valid UTF-8 (a
+non-UTF-8 byte, a byte order mark) or deliberately not valid JSON (YAML syntax, the
+legacy raw-base64 profile). `expect: "malformed"` means `strict_parse()` per RFC-0032
+§3.3 MUST assign tier `failed` **without raising** (RFC-0032 §1.3 documents today's
+uncaught-exception defect on some of these inputs in some implementations as the
+reason this matters); `expect: "valid"` means the envelope is well-formed and parsing
+proceeds to signature verification.
+
+25 vectors cover every numbered rule of RFC-0032 §3.3 (file size, UTF-8/BOM, JSON
+syntax, trailing content, object-ness, duplicate members, required-member
+presence/type, canonical base64) and every shape rule of §6.2
+(`additional_signatures`: non-EdDSA top level, wrong array shape, too many entries,
+nesting, unknown/missing members, empty `key_id`), each citing the exact rule and, for
+the rules in RFC-0032 Appendix A's cross-verifier table (duplicate members, BOM,
+newline-in-base64, URL-safe base64, YAML syntax, absent `key_id`, `null`), which of
+today's four implementations currently accepts or rejects it — that table is this
+file's ground truth, restated as runnable byte sequences instead of prose. **No
+implementation's unit tests consume this file yet**; wiring it up is per-language work
+for PRs A3–A5, which is also where the behaviour actually changes for the inputs this
+file marks `malformed` that at least one implementation accepts today.
+
+### What this PR does not do
+
+- **No post-quantum algorithm, anywhere.** Per this PR's own scope (Track A only): no
+  `ML-DSA`/hybrid row, construction, vector, or fixture. The registry has exactly one
+  row after this PR. The PQC design doc's plan for PR A2
+  (`.claude/pqc-design/design-v1.md` §8.3's "What lands when" table) also lists a
+  `pure-mldsa-labelled-eddsa` fixture (a genuine ML-DSA key/signature labelled
+  `EdDSA`, to test algorithm-confusion with a foreign key type) as landing in A2. It
+  is **not** included here, on the explicit instruction that this PR add no
+  post-quantum material of any kind, including as a foreign-key-type example; a
+  future PR can add it (it needs no registry row of its own, only a generated ML-DSA
+  key, so it does not strictly require Track B — but generating one pulls in a PQC
+  code path this PR was told to avoid entirely).
+- **No `allowlist-algorithm-mismatch` fixture.** The design doc's plan
+  (§8.3's table) places this fixture in PR A6, not A2, because testing it meaningfully
+  needs the `signature_tier` field to actually be read by a runner (to distinguish
+  `known` from `trusted` when `server_startup` is `"ok"` either way) — no runner
+  exposes that observation point yet. Added here, it would be schema-valid but
+  wouldn't test anything a runner checks; it is left for A6 as the design doc
+  recommends.
+- **No runner code changes.** `expected.json`'s new optional fields
+  (`signature_tier`, `requires`, `if_unsupported`) are schema only; no test file reads
+  them yet. Every fixture added in this PR passes today's runners through the exact
+  same `server_startup`/`reads` comparison every other serving fixture already uses.
+- **No registry-table code in any bridge or the CLI.** `conformance/registry/
+  signature-algorithms.json` is new; no implementation's source has a constant table
+  compared against it yet (RFC-0032 §4.5's "each implementation has a test that
+  compares its table...row by row" is PRs A3–A5).

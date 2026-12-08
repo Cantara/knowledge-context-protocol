@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "RFC-0032 §10 'Dispatch test' / §4.6: X-KCP-TEST is a synthetic registry row (byte-identical to the real EdDSA row under another name) used ONLY in function-level dispatch unit tests (conformance/vectors/signature/dispatch-synthetic-row.json) to prove that an implementation's table drives verification by name, not by construction alone. No production table may ever contain this row. This fixture is the serving-level proof that it doesn't: the string \"X-KCP-TEST\" is not in conformance/registry/signature-algorithms.json, so every real binary must refuse it exactly like any other unregistered name -- confirming the synthetic row used in unit tests is not reachable in production. All four implementations already refuse this today purely because the string doesn't equal \"EdDSA\"."
+}

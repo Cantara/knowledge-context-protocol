@@ -1,0 +1,57 @@
+{
+  "$schema_note": "Function-level Ed25519 ('EdDSA' / construction 'ed25519-pure') verification vectors (RFC-0032 §10 'Envelope vectors' / §4.4). `expect: \"valid\"` means row.construction.verify(public_key, message, signature) MUST return true; `expect: \"invalid\"` means it MUST return false (a cryptographic failure, not a parse-time malformed result — these vectors assume the envelope already parsed). Decode public_key/signature/message_b64 as base64 before use. This PR (A2) adds the vectors as data; the per-language unit test that consumes them is added in PRs A3-A5 alongside the registry-table dispatch code.",
+  "generated": "2026-12-08",
+  "rfc": "RFC-0032 (Signature Envelope and Algorithm Registry) §4.3, §4.4",
+  "vectors": [
+    {
+      "name": "eddsa-valid",
+      "algorithm": "EdDSA",
+      "construction": "ed25519-pure",
+      "message_b64": "a2NwX3ZlcnNpb246ICIwLjYiCnByb2plY3Q6IGNvbmZvcm1hbmNlLXNlcnZpbmctY2xlYW4tc2lnbmVkCnZlcnNpb246IDEuMC4wCnVwZGF0ZWQ6ICIyMDI2LTEyLTAzIgpsYW5ndWFnZTogZW4KbGljZW5zZTogIkFwYWNoZS0yLjAiCmluZGV4aW5nOiBvcGVuCgp1bml0czoKICAtIGlkOiBoYXNoZWQtZG9jCiAgICBwYXRoOiBkb2MubWQKICAgIGludGVudDogIkEga25vd2xlZGdlIHVuaXQgd2l0aCBhIGNvcnJlY3QgY29udGVudF9oYXNoLCB1bmRlciBhIHZhbGlkbHkgc2lnbmVkIG1hbmlmZXN0LiIKICAgIHNjb3BlOiBnbG9iYWwKICAgIGF1ZGllbmNlOiBbaHVtYW4sIGFnZW50XQogICAgdHJpZ2dlcnM6IFtoYXNoZWRdCiAgICBraW5kOiBrbm93bGVkZ2UKICAgIGNvbnRlbnRfaGFzaDoKICAgICAgYWxnb3JpdGhtOiBzaGEyNTYKICAgICAgdmFsdWU6ICIzYjZlMDM0ZTk3Zjc2NjA2NDY3ZWVkMDRjMzg0MTZhNDEzNjk2MjA3M2YxODk3OWZhZWVlZjk4MTE4ZTBiZGRhIgo=",
+      "public_key": "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=",
+      "signature": "bl78wtBvHqC5JLPwKdmpabbd/NMVaH5GXhkVfNOM4Ua0+8m7xPIxrCGdxLAhwv8MbtCISGnKEcVhZQn5wJXUBA==",
+      "expect": "valid",
+      "source": "conformance/fixtures/serving/clean-signed/ (knowledge.yaml + knowledge.yaml.sig), already committed in this repository."
+    },
+    {
+      "name": "eddsa-tampered-signature",
+      "algorithm": "EdDSA",
+      "construction": "ed25519-pure",
+      "message_b64": "a2NwX3ZlcnNpb246ICIwLjYiCnByb2plY3Q6IGNvbmZvcm1hbmNlLXNlcnZpbmctY2xlYW4tc2lnbmVkCnZlcnNpb246IDEuMC4wCnVwZGF0ZWQ6ICIyMDI2LTEyLTAzIgpsYW5ndWFnZTogZW4KbGljZW5zZTogIkFwYWNoZS0yLjAiCmluZGV4aW5nOiBvcGVuCgp1bml0czoKICAtIGlkOiBoYXNoZWQtZG9jCiAgICBwYXRoOiBkb2MubWQKICAgIGludGVudDogIkEga25vd2xlZGdlIHVuaXQgd2l0aCBhIGNvcnJlY3QgY29udGVudF9oYXNoLCB1bmRlciBhIHZhbGlkbHkgc2lnbmVkIG1hbmlmZXN0LiIKICAgIHNjb3BlOiBnbG9iYWwKICAgIGF1ZGllbmNlOiBbaHVtYW4sIGFnZW50XQogICAgdHJpZ2dlcnM6IFtoYXNoZWRdCiAgICBraW5kOiBrbm93bGVkZ2UKICAgIGNvbnRlbnRfaGFzaDoKICAgICAgYWxnb3JpdGhtOiBzaGEyNTYKICAgICAgdmFsdWU6ICIzYjZlMDM0ZTk3Zjc2NjA2NDY3ZWVkMDRjMzg0MTZhNDEzNjk2MjA3M2YxODk3OWZhZWVlZjk4MTE4ZTBiZGRhIgo=",
+      "public_key": "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=",
+      "signature": "b178wtBvHqC5JLPwKdmpabbd/NMVaH5GXhkVfNOM4Ua0+8m7xPIxrCGdxLAhwv8MbtCISGnKEcVhZQn5wJXUBA==",
+      "expect": "invalid",
+      "source": "eddsa-valid with one bit flipped in the first signature byte."
+    },
+    {
+      "name": "eddsa-wrong-message",
+      "algorithm": "EdDSA",
+      "construction": "ed25519-pure",
+      "message_b64": "a2NwX3ZlcnNpb246ICIwLjYiCnByb2plY3Q6IGNvbmZvcm1hbmNlLXNlcnZpbmctY2xlYW4tc2lnbmVkCnZlcnNpb246IDEuMC4wCnVwZGF0ZWQ6ICIyMDI2LTEyLTAzIgpsYW5ndWFnZTogZW4KbGljZW5zZTogIkFwYWNoZS0yLjAiCmluZGV4aW5nOiBvcGVuCgp1bml0czoKICAtIGlkOiBoYXNoZWQtZG9jCiAgICBwYXRoOiBkb2MubWQKICAgIGludGVudDogIkEga25vd2xlZGdlIHVuaXQgd2l0aCBhIGNvcnJlY3QgY29udGVudF9oYXNoLCB1bmRlciBhIHZhbGlkbHkgc2lnbmVkIG1hbmlmZXN0LiIKICAgIHNjb3BlOiBnbG9iYWwKICAgIGF1ZGllbmNlOiBbaHVtYW4sIGFnZW50XQogICAgdHJpZ2dlcnM6IFtoYXNoZWRdCiAgICBraW5kOiBrbm93bGVkZ2UKICAgIGNvbnRlbnRfaGFzaDoKICAgICAgYWxnb3JpdGhtOiBzaGEyNTYKICAgICAgdmFsdWU6ICIzYjZlMDM0ZTk3Zjc2NjA2NDY3ZWVkMDRjMzg0MTZhNDEzNjk2MjA3M2YxODk3OWZhZWVlZjk4MTE4ZTBiZGRhIgoK",
+      "public_key": "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=",
+      "signature": "bl78wtBvHqC5JLPwKdmpabbd/NMVaH5GXhkVfNOM4Ua0+8m7xPIxrCGdxLAhwv8MbtCISGnKEcVhZQn5wJXUBA==",
+      "expect": "invalid",
+      "source": "eddsa-valid's signature, verified against the manifest bytes plus one trailing newline."
+    },
+    {
+      "name": "eddsa-truncated-signature",
+      "algorithm": "EdDSA",
+      "construction": "ed25519-pure",
+      "message_b64": "a2NwX3ZlcnNpb246ICIwLjYiCnByb2plY3Q6IGNvbmZvcm1hbmNlLXNlcnZpbmctY2xlYW4tc2lnbmVkCnZlcnNpb246IDEuMC4wCnVwZGF0ZWQ6ICIyMDI2LTEyLTAzIgpsYW5ndWFnZTogZW4KbGljZW5zZTogIkFwYWNoZS0yLjAiCmluZGV4aW5nOiBvcGVuCgp1bml0czoKICAtIGlkOiBoYXNoZWQtZG9jCiAgICBwYXRoOiBkb2MubWQKICAgIGludGVudDogIkEga25vd2xlZGdlIHVuaXQgd2l0aCBhIGNvcnJlY3QgY29udGVudF9oYXNoLCB1bmRlciBhIHZhbGlkbHkgc2lnbmVkIG1hbmlmZXN0LiIKICAgIHNjb3BlOiBnbG9iYWwKICAgIGF1ZGllbmNlOiBbaHVtYW4sIGFnZW50XQogICAgdHJpZ2dlcnM6IFtoYXNoZWRdCiAgICBraW5kOiBrbm93bGVkZ2UKICAgIGNvbnRlbnRfaGFzaDoKICAgICAgYWxnb3JpdGhtOiBzaGEyNTYKICAgICAgdmFsdWU6ICIzYjZlMDM0ZTk3Zjc2NjA2NDY3ZWVkMDRjMzg0MTZhNDEzNjk2MjA3M2YxODk3OWZhZWVlZjk4MTE4ZTBiZGRhIgo=",
+      "public_key": "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=",
+      "signature": "bl78wtBvHqC5JLPwKdmpabbd/NMVaH5GXhkVfNOM4Ua0+8m7xPIxrCGdxLAhwv8MbtCISGnKEcVhZQn5wJXU",
+      "expect": "invalid",
+      "source": "eddsa-valid's signature with the last byte removed (63 bytes, not the registry's required 64) — RFC-0032 §4.2 exact-length check, not a cryptographic failure."
+    },
+    {
+      "name": "additional-container-second-key",
+      "algorithm": "EdDSA",
+      "construction": "ed25519-pure",
+      "message_b64": "S0NQLUNPTkZPUk1BTkNFLUVOVkVMT1BFLVZFQ1RPUi1NRVNTQUdFLVYxCg==",
+      "public_key": "MCowBQYDK2VwAyEAsdIAtvO2n5W43u/cePmoVK/vYxzPFRVWZO4gKsk07oc=",
+      "signature": "qifb+DiusvZgBX2/UMxxhvB6QJnMsbuIF8duPiTT/9tci2LnJ/FSn1AHo+xrVUVzCFbjRMNsgEItpQ41j4aRCw==",
+      "expect": "valid",
+      "source": "Freshly generated throwaway Ed25519 key, used as the second, independent key inside conformance/vectors/envelope/strict-parsing.json's valid-additional-signatures-clean vector (RFC 10073 / RFC-0032 §9.3 forbid reusing a key across signature slots — this key is not used anywhere else in this repository)."
+    }
+  ]
+}

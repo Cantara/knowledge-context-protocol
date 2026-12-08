@@ -1,0 +1,19 @@
+kcp_version: "0.6"
+project: conformance-serving-unregistered-algorithm-test-row
+version: 1.0.0
+updated: "2026-12-08"
+language: en
+license: "Apache-2.0"
+indexing: open
+
+units:
+  - id: hashed-doc
+    path: doc.md
+    intent: "A knowledge unit under a manifest whose signature envelope declares an unregistered algorithm (RFC-0032 PR A2)."
+    scope: global
+    audience: [human, agent]
+    triggers: [hashed]
+    kind: knowledge
+    content_hash:
+      algorithm: sha256
+      value: "3b6e034e97f76606467eed04c38416a4136962073f18979faeeef98118e0bdda"

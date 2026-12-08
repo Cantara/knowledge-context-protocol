@@ -1,0 +1,5 @@
+{
+  "server_startup": "refused",
+  "reads": {},
+  "_note": "The .sig file's `algorithm` member is absent entirely (not merely empty). RFC-0032 §3.3 rule 6 makes an absent `algorithm` malformed at parse time; today's four implementations don't have that specific rule yet, but they all reach the same outcome by a cruder check -- comparing an undefined/None/null algorithm value against the literal \"EdDSA\" string, which is never equal -- so `server_startup: refused` already holds everywhere without any code change. (Closing the gap between \"refused via a crude equality check\" and \"refused via RFC-0032's named parse rule\" is per-language work for PRs A3-A5, not this PR.)"
+}
