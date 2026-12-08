@@ -31,6 +31,9 @@ __pycache__/
 # npm auth tokens — never commit
 .npmrc
 
+# node_modules (no trailing slash: catches an accidental symlink of this name too)
+node_modules
+
 # Synthesis index files
 .synthesis.md
 
