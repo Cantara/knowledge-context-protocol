@@ -317,6 +317,10 @@ function verifyDetachedSig(manifestBytes: Buffer, sig: DetachedSignature): boole
       format: "der",
       type: "spki",
     });
+    // The declared algorithm field is attacker-controlled (checked separately in
+    // computeTier); crypto.verify(null, ...) auto-detects the algorithm from the
+    // key type, so the actual key must also be Ed25519 — RFC-0018 §4.2's only MTI.
+    if (pub.asymmetricKeyType !== "ed25519") return false;
     return cryptoVerify(null, manifestBytes, pub, Buffer.from(sig.signature, "base64"));
   } catch {
     return false;
@@ -347,6 +351,12 @@ function computeTier(
     sig = JSON.parse(readFileSync(sigPath, "utf8")) as DetachedSignature;
   } catch {
     return { tier: "failed", pinned, status: "invalid", reason: "unparseable signature file" };
+  }
+  if (sig.algorithm !== "EdDSA") {
+    return {
+      tier: "failed", pinned, status: "invalid",
+      reason: `unsupported signature algorithm '${sig.algorithm}'; RFC-0018 §4.2 mandates EdDSA`,
+    };
   }
   if (!verifyDetachedSig(manifestBytes, sig)) {
     return { tier: "failed", pinned, status: "invalid", reason: "signature verification failed" };

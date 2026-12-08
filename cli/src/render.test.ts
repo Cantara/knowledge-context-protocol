@@ -426,6 +426,53 @@ units:
     expect(doc.units[0].load_eligible).toBe(false); // metadata only
   });
 
+  it("fails closed on a cryptographically valid non-EdDSA signature (§4.2 MTI)", () => {
+    // RFC-0018 §4.2 makes EdDSA the only mandatory-to-implement algorithm. A
+    // manifest "signed" with an otherwise-valid ECDSA P-256 signature must never
+    // reach "known" or "trusted", even though the cryptography itself checks out
+    // and the .sig file dishonestly claims algorithm: EdDSA — the declared
+    // algorithm field is attacker-controlled, so the actual key type must be
+    // checked too. Same bug class fixed in the TS bridge on 2026-12-08
+    // (bridge/typescript/src/integrity.ts); this render.ts copy was missed then.
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const manifestBytes = readFileSync(manifestPath);
+
+    const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const signature = sign("sha256", manifestBytes, privateKey).toString("base64");
+    const publicKeyB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(
+      manifestPath + ".sig",
+      JSON.stringify({
+        key_id: "p256-key-1", algorithm: "EdDSA", // claimed; the key itself is P-256
+        public_key: publicKeyB64, signature,
+      })
+    );
+
+    const result = renderManifest({ manifestPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.tier).toBe("failed");
+  });
+
+  it("fails closed when the signature file honestly declares a non-EdDSA algorithm", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const manifestBytes = readFileSync(manifestPath);
+
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const signature = sign("sha256", manifestBytes, privateKey).toString("base64");
+    const publicKeyB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(
+      manifestPath + ".sig",
+      JSON.stringify({
+        key_id: "rsa-key-1", algorithm: "RS256",
+        public_key: publicKeyB64, signature,
+      })
+    );
+
+    const result = renderManifest({ manifestPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.tier).toBe("failed");
+  });
+
   it("upholds the leaf-based stats identity (§5.2)", () => {
     const manifestPath = writeManifest(`project: test
 version: 1.0.0
