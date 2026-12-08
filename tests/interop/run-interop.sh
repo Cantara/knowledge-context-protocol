@@ -2,7 +2,11 @@
 # KCP Multi-Language Interoperability Test
 #
 # Tests that the TypeScript and Python MCP bridges expose identical
-# resources (list + read) for the same manifest.
+# resources (list + read) for the same manifest — and, in the "signed"
+# scenario, that both bridges reach the SAME trust tier (accept or refuse
+# the same signature identically) over the live stdio MCP protocol, not
+# just via a direct function call (see conformance/fixtures/serving/ for
+# that lower-level check).
 #
 # Prerequisites:
 #   - Node.js >= 18
@@ -16,10 +20,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-MANIFEST="$SCRIPT_DIR/knowledge.yaml"
 
 echo "=== KCP Interoperability Test ==="
-echo "Manifest: $MANIFEST"
 echo ""
 
 # --- Check prerequisites ---
@@ -56,25 +58,35 @@ if [ ! -d "$TS_CLIENT/node_modules" ]; then
   (cd "$TS_CLIENT" && npm install --ignore-scripts 2>/dev/null)
 fi
 
-# --- Run TypeScript client ---
+# --- Run one scenario: <label> <manifest> <ts-out> <py-out> [keys-path] ---
 
-echo ""
-echo "--- Running TypeScript client ---"
-(cd "$TS_CLIENT" && npx tsx interop_client.ts "$MANIFEST" "$SCRIPT_DIR/ts-results.json")
+run_scenario() {
+  local label="$1" manifest="$2" ts_out="$3" py_out="$4" keys_path="${5:-}"
 
-# --- Run Python client ---
+  echo ""
+  echo "=== Scenario: $label ==="
+  echo "Manifest: $manifest"
 
-echo ""
-echo "--- Running Python client ---"
-python3 "$SCRIPT_DIR/python-client/interop_client.py" "$MANIFEST" "$SCRIPT_DIR/python-results.json"
+  echo ""
+  echo "--- Running TypeScript client ---"
+  (cd "$TS_CLIENT" && npx tsx interop_client.ts "$manifest" "$ts_out" "$keys_path")
 
-# --- Assert parity ---
+  echo ""
+  echo "--- Running Python client ---"
+  python3 "$SCRIPT_DIR/python-client/interop_client.py" "$manifest" "$py_out" "$keys_path"
 
-echo ""
-echo "--- Asserting parity ---"
-python3 "$SCRIPT_DIR/assert_parity.py" "$SCRIPT_DIR/ts-results.json" "$SCRIPT_DIR/python-results.json"
+  echo ""
+  echo "--- Asserting parity ---"
+  python3 "$SCRIPT_DIR/assert_parity.py" "$ts_out" "$py_out"
 
-# --- Cleanup ---
-rm -f "$SCRIPT_DIR/ts-results.json" "$SCRIPT_DIR/python-results.json"
+  rm -f "$ts_out" "$py_out"
+}
+
+run_scenario "unsigned" "$SCRIPT_DIR/knowledge.yaml" \
+  "$SCRIPT_DIR/ts-results.json" "$SCRIPT_DIR/python-results.json"
+run_scenario "signed" "$SCRIPT_DIR/knowledge-signed.yaml" \
+  "$SCRIPT_DIR/ts-results-signed.json" "$SCRIPT_DIR/python-results-signed.json" \
+  "$SCRIPT_DIR/trusted-keys.yaml"
+
 echo ""
 echo "=== Interoperability test complete ==="

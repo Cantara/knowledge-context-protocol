@@ -4,7 +4,7 @@
 Connects to the KCP MCP bridge via stdio, lists resources and reads each one,
 then prints structured results as JSON for parity comparison.
 
-Usage: python interop_client.py <manifest-path> [output-path]
+Usage: python interop_client.py <manifest-path> [output-path] [keys-path]
 """
 
 import asyncio
@@ -19,9 +19,10 @@ from mcp.client.stdio import stdio_client
 async def main():
     manifest_path = sys.argv[1] if len(sys.argv) > 1 else None
     output_path = sys.argv[2] if len(sys.argv) > 2 else "python-results.json"
+    keys_path = sys.argv[3] if len(sys.argv) > 3 else None
 
     if not manifest_path:
-        print("Usage: python interop_client.py <manifest-path> [output-path]",
+        print("Usage: python interop_client.py <manifest-path> [output-path] [keys-path]",
               file=sys.stderr)
         sys.exit(1)
 
@@ -31,10 +32,14 @@ async def main():
     repo_root = Path(__file__).resolve().parent.parent.parent.parent
     bridge_python = repo_root / "bridge" / "python"
 
+    bridge_args = ["-m", "kcp_mcp", manifest_path]
+    if keys_path:
+        bridge_args += ["--keys-path", str(Path(keys_path).resolve())]
+
     # Use the Python bridge via stdio
     server_params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "kcp_mcp", manifest_path],
+        args=bridge_args,
         cwd=str(bridge_python),
     )
 
