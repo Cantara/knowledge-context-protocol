@@ -1,6 +1,6 @@
 # RFC-0033: Hybrid Post-Quantum Signature Registration
 
-**Status:** Draft. Not reviewed. No implementation in this repository verifies or produces the algorithm this RFC registers; the registry file `conformance/registry/signature-algorithms.json` still has one row (§3.2).
+**Status:** Draft. Reviewed 2026-12-08 on two lenses: cryptographic soundness (sound) and scope/backward-compatibility (approve). Decision 1 (ML-DSA-65 vs. ML-DSA-44, §14) is held open pending the maintainer's confirmation; see ## Review Log. No implementation in this repository verifies or produces the algorithm this RFC registers; the registry file `conformance/registry/signature-algorithms.json` still has one row (§3.2).
 **Author:** Thor Henning Hetland (eXOReaction AS)
 **Created:** 2026-12-08
 **Version target:** not fixed. Set at promotion (RFC-0032 and RFC-0031 show why a number chosen at draft time does not hold).
@@ -1494,6 +1494,95 @@ continues from where RFC-0032 stopped.
 
 ---
 
+## Review Log
+
+**2026-12-08.** Two independent reviews ran against commit `6158ebb`
+(this draft's first commit), each on its own lens, each re-verifying
+claims itself rather than trusting this draft's Appendix: real test
+runs, real library probes against three languages, and the real RFC
+10073 and OpenSSH/JOSE source texts, not the draft's summaries of them.
+
+### Crypto-soundness review — verdict: sound (one item held open, not fixed)
+
+Independently reproduced: hybrid sign/verify round trips in Node
+24.14.1, written from scratch; a genuine cross-library interop check —
+signed in Node, verified independently in Python (`cryptography`
+48.0.0) and Java (Bouncy Castle 1.85, plus the JDK's own `Ed25519`); a
+from-scratch re-implementation of the §4.2 verify algorithm, in Node,
+Python and two Bouncy Castle versions, run against all 26 committed
+vectors (26/26 in every implementation, including the two vectors that
+distinguish AND from OR); the AND-only semantics of every pseudocode
+block in the draft; the §4.3 context-placement claim against the
+fetched RFC 10073 text itself (§2.2, §3.2, §3.3); the Node
+context-ignoring footgun of §4.5, reproduced live on Node 22.23.5 and
+24.7.0; and the evidence-labelling discipline of §12.3 and Appendix A.8,
+found honest rather than inflated.
+
+No cryptographic, construction, or evidence-discipline defect was
+found. The reviewer's one substantive finding — that Decision 1's
+second, ecosystem-alignment justification for ML-DSA-65 is false,
+independently confirmed against OpenSSH's actual 10.6/10.6p2 release
+notes (`ssh-mldsa44-ed25519`, no 65 variant) and the current
+`draft-ietf-jose-pq-composite-sigs-07` (Ed25519 paired only with
+ML-DSA-44) — is exactly what §14 Decision 1 and §17 open question 1
+already state, labelled and sourced the same way. **Resolution: no
+document change.** The reviewer's own recommendation is to hold this
+for the maintainer rather than have an agent resolve it, so it is left
+open here by design; see "Outstanding" below.
+
+### Scope / backward-compatibility review — verdict: approve
+
+Independently confirmed by running commands, not by reading the diff:
+`git diff 93c8542 6158ebb --stat` touches exactly the three files this
+draft claims (the RFC, the new vector file, and a 21-line addition to
+`conformance/README.md`) and nothing under `cli/`, `bridge/typescript/`,
+`bridge/python/` or `bridge/java/`; all four implementation suites pass
+unchanged against the merge-base (CLI 261/261, TypeScript bridge
+321/321, Python bridge 256/256, Java bridge 252/252); appending the
+`proposed_registry_row` from the vector file into the live registry
+file and rerunning the CLI suite reproduces exactly the one
+whole-file-equality failure §3.2 predicts (`render.test.ts`, `expect(
+REGISTRY).toEqual(fileRegistry)`), then reverts clean; the `EdDSA`
+registry row stays byte-identical to RFC-0032's; the pin footgun (R4)
+is a disclosed, named risk in §15, not a glossed-over one; and no test
+currently reads the new vector file, matching `conformance/README.md`'s
+own claim.
+
+No scope or backward-compatibility defect was found. **Resolution: no
+document or data-file change.** This review also surfaces Decision 1,
+explicitly as a content question outside its own lens, and recommends
+the same thing the crypto review does: hold for the maintainer before
+Track B's PR B2 (the registry row), not something a scope/compat check
+resolves.
+
+### Outstanding — Decision 1 (not resolved by this pass, by design)
+
+Both reviews independently re-derive the single item this draft already
+names: the ecosystem-alignment half of Decision 1's original
+justification for ML-DSA-65 over ML-DSA-44 does not hold, because
+OpenSSH 10.6/10.6p2 and `draft-ietf-jose-pq-composite-sigs-07` both pair
+Ed25519 with ML-DSA-44, not ML-DSA-65. This is not a new finding — it is
+the same fact §14 Decision 1 and §17 open question 1 already disclose,
+re-checked and confirmed independently by both reviewers rather than
+taken on the draft's word. The margin-based reason (NIST category 3
+over category 2) stands untouched by either review.
+
+Both reviewers were explicit that this is a decision for the
+maintainer, not something a review resolves by fixing text or rebutting
+with evidence — there is nothing to rebut, since the checked facts
+agree with what the draft already says. Changing the row would cost one
+registry row and no verifier-code difference either way (§14). This
+review pass makes no change to Decision 1 or to the registered
+algorithm: open question 1 stays open, and this RFC should not proceed
+to adversarial content review or to Track B's PR B2 (the registry row)
+until the maintainer confirms ML-DSA-65 or switches the row to
+ML-DSA-44.
+
+---
+
 *Drafted by ExoCortex on 2026-12-08 from the design review of the same
-date and from the probes in Appendix A. Not yet reviewed; this
-repository's practice is an adversarial review before an RFC is merged.*
+date and from the probes in Appendix A. Reviewed 2026-12-08 on the
+crypto-soundness and scope/backward-compatibility lenses (## Review
+Log); this repository's practice is an adversarial review before an RFC
+is merged, and that step, plus Track B PR B2, still waits on the
+maintainer's call on Decision 1.*
