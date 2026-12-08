@@ -1,0 +1,146 @@
+/**
+ * KCP Serving Conformance Runner — standalone CLI implementation.
+ *
+ * Unlike the python/java/typescript serving-conformance runners (which check
+ * an MCP bridge's content-serving path: does it refuse to start for a bad
+ * signature, does it refuse to hand back tampered or governed-kind content),
+ * this runner checks `cli/src/render.ts` — a SEPARATE published artifact
+ * (`@cantara.no/kcp`) with its own independent signature-verification and
+ * trust-tier logic, not wired to any of the three bridges. It was added
+ * 2026-12-08 after discovering that `render.ts` had the exact
+ * wrong-algorithm-signature gap the `bridge/typescript` fix (v0.32.6) never
+ * touched (fixed in v0.32.8) — this runner exists so that class of
+ * divergence gets caught by the shared conformance suite going forward,
+ * instead of only by `render.ts`'s own separate unit tests.
+ *
+ * Reads the SAME shared fixtures as the three bridge runners
+ * (conformance/fixtures/serving/<scenario>/{knowledge.yaml,expected.json}).
+ *
+ * `server_startup` maps directly: render() refuses (ok: false, tier: failed)
+ * exactly when a bridge would refuse to start — both gate on the same
+ * detached-signature verification outcome (RFC-0018 §4.2).
+ *
+ * `reads` maps to render()'s per-unit output using the same two primitives
+ * the bridges' content.ts/content.py/KcpIntegrity check, read back out of
+ * render's already-computed fields rather than re-verified here:
+ *   - `invocation === "explicit"` — the unconditional NEVER_LOAD_KINDS /
+ *     unknown-kind gate (RFC-0018 §4.3a), independent of trust tier.
+ *   - `content_verified === "mismatch"` — the content_hash check (RFC-0019
+ *     §3.3), also independent of trust tier.
+ * Deliberately NOT using render()'s `load_eligible` field directly: that
+ * field additionally requires trust tier === "trusted" (RFC-0018's
+ * *standing-context eligibility*, i.e. "should an agent auto-load this"),
+ * which is a stricter, different question from "would a read request for
+ * this unit be refused" (RFC-0019's content-integrity gate, which the
+ * bridges enforce at every tier). Mapping `load_eligible` 1:1 onto `reads`
+ * would wrongly report every unit as "refused" in an unsigned-but-otherwise-
+ * clean fixture (e.g. governed-kind-gate's plain-doc), since render never
+ * reaches `trusted` tier there.
+ *
+ * Usage: npx tsx serving_conformance_runner.ts [fixtures-dir]
+ */
+
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { renderManifest } from "../../../cli/src/render.js";
+
+// js-yaml is only needed here (render.ts has its own copy, resolved fine via
+// its own ancestry under cli/node_modules); this script's own location has
+// no node_modules ancestor, so resolve it the same way render.ts's imports
+// do, anchored at render.ts's directory rather than this file's.
+const cliSrcDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "cli", "src");
+const yaml = createRequire(join(cliSrcDir, "noop.js"))("js-yaml") as typeof import("js-yaml");
+
+interface ExpectedServing {
+  server_startup: "ok" | "refused";
+  reads: Record<string, "served" | "refused">;
+  _note?: string;
+}
+
+let passed = 0;
+let failed = 0;
+
+function findScenarioDirs(dir: string): string[] {
+  return readdirSync(dir)
+    .map((entry) => join(dir, entry))
+    .filter((full) => statSync(full).isDirectory() && existsSync(join(full, "expected.json")))
+    .sort();
+}
+
+function relativeName(p: string): string {
+  const idx = p.indexOf("fixtures/");
+  return idx >= 0 ? p.substring(idx) : p;
+}
+
+function runScenario(dir: string): void {
+  const label = relativeName(dir);
+  const manifestPath = join(dir, "knowledge.yaml");
+  const keysPath = join(dir, "trusted-keys.yaml");
+  const expected: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const failures: string[] = [];
+
+  const result = renderManifest({
+    manifestPath,
+    keysPath: existsSync(keysPath) ? keysPath : undefined,
+    origin: "unknown",
+  });
+  const startup: "ok" | "refused" = result.ok ? "ok" : "refused";
+
+  if (startup !== expected.server_startup) {
+    failures.push(
+      `server_startup: expected ${expected.server_startup}, got ${startup}` +
+        (!result.ok ? ` (${result.reason})` : "")
+    );
+  }
+
+  if (startup === "ok" && expected.server_startup === "ok" && result.ok) {
+    const doc = yaml.load(result.text) as { units?: Array<Record<string, unknown>> };
+    const units = doc.units ?? [];
+    for (const [unitId, want] of Object.entries(expected.reads)) {
+      const unit = units.find((u) => u.id === unitId);
+      if (!unit) {
+        failures.push(`reads[${unitId}]: no such unit in render output`);
+        continue;
+      }
+      const outcome: "served" | "refused" =
+        unit.invocation === "explicit" || unit.content_verified === "mismatch"
+          ? "refused"
+          : "served";
+      if (outcome !== want) {
+        failures.push(`reads[${unitId}]: expected ${want}, got ${outcome}`);
+      }
+    }
+  }
+
+  if (failures.length === 0) {
+    console.log(`  PASS  ${label}`);
+    passed++;
+  } else {
+    console.log(`  FAIL  ${label}`);
+    for (const f of failures) console.log(`        - ${f}`);
+    failed++;
+  }
+}
+
+let fixturesDir = process.argv[2];
+if (!fixturesDir) {
+  fixturesDir = "conformance/fixtures/serving";
+  if (!existsSync(fixturesDir)) fixturesDir = "fixtures/serving";
+}
+
+if (!existsSync(fixturesDir)) {
+  console.error(`Fixtures directory not found: ${resolve(fixturesDir)}`);
+  process.exit(1);
+}
+
+console.log("KCP Serving Conformance Runner (CLI / render.ts)");
+console.log(`Fixtures: ${resolve(fixturesDir)}`);
+console.log("=".repeat(40));
+
+for (const dir of findScenarioDirs(fixturesDir)) runScenario(dir);
+
+console.log("=".repeat(40));
+console.log(`Results: ${passed} passed, ${failed} failed`);
+process.exit(failed > 0 ? 1 : 0);

@@ -1,0 +1,85 @@
+/**
+ * KCP Serving Conformance Suite — CLI (`kcp render`) side.
+ *
+ * Reads the SAME shared fixtures as the TypeScript bridge
+ * (`conformance/runners/typescript/serving_conformance_runner.ts`), Java
+ * (`ServingConformanceTest`), and Python (`test_serving_conformance.py`)
+ * serving-conformance checks (`conformance/fixtures/serving/`, two levels
+ * above this package's own `src/`) and checks the same `server_startup`
+ * question those check (RFC-0018 §4.2 signature verification). This bridge
+ * and the CLI are separate published artifacts with independently
+ * implemented verification — this file exists so a future divergence
+ * between them gets caught by `npm test` here, not only by the standalone
+ * `conformance/runners/cli/serving_conformance_runner.ts` script. Added
+ * 2026-12-08 after discovering `render.ts` had the exact wrong-algorithm-
+ * signature gap the bridge's v0.32.6 fix never touched (fixed in v0.32.8).
+ *
+ * `reads` is checked too, but against render()'s `invocation`/
+ * `content_verified` fields rather than its `load_eligible` field — see
+ * the standalone runner's header comment for why `load_eligible` (which
+ * additionally requires trust tier === "trusted", RFC-0018's *standing-
+ * context eligibility*) is a stricter, different question from "would a
+ * read request for this unit be refused" (RFC-0019's content-integrity
+ * gate, checked by the bridges at every tier).
+ *
+ * Pytest-style parametrized test (same shape as Python's
+ * test_serving_conformance.py), so this runs as part of this package's
+ * normal `npm test` — a real regression gate, not just a report.
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import yaml from "js-yaml";
+
+import { renderManifest } from "./render.js";
+
+interface ExpectedServing {
+  server_startup: "ok" | "refused";
+  reads: Record<string, "served" | "refused">;
+}
+
+const FIXTURES_ROOT = resolve(import.meta.dirname, "..", "..", "conformance", "fixtures", "serving");
+
+const SCENARIO_DIRS = existsSync(FIXTURES_ROOT)
+  ? readdirSync(FIXTURES_ROOT)
+      .map((entry) => join(FIXTURES_ROOT, entry))
+      .filter((full) => statSync(full).isDirectory() && existsSync(join(full, "expected.json")))
+      .sort()
+  : [];
+
+describe("kcp render — serving conformance (shared fixtures)", () => {
+  it("found the shared fixtures directory", () => {
+    expect(SCENARIO_DIRS.length).toBeGreaterThan(0);
+  });
+
+  it.each(SCENARIO_DIRS.map((dir) => [dir.split("/").pop(), dir] as const))(
+    "%s",
+    (_name, dir) => {
+      const manifestPath = join(dir, "knowledge.yaml");
+      const keysPath = join(dir, "trusted-keys.yaml");
+      const expected: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+
+      const result = renderManifest({
+        manifestPath,
+        keysPath: existsSync(keysPath) ? keysPath : undefined,
+        origin: "unknown",
+      });
+      const startup: "ok" | "refused" = result.ok ? "ok" : "refused";
+      expect(startup, result.ok ? undefined : result.reason).toBe(expected.server_startup);
+
+      if (startup !== "ok" || expected.server_startup !== "ok" || !result.ok) return;
+
+      const doc = yaml.load(result.text) as { units?: Array<Record<string, unknown>> };
+      const units = doc.units ?? [];
+      for (const [unitId, want] of Object.entries(expected.reads)) {
+        const unit = units.find((u) => u.id === unitId);
+        expect(unit, `reads[${unitId}]: no such unit in render output`).toBeDefined();
+        const outcome: "served" | "refused" =
+          unit!.invocation === "explicit" || unit!.content_verified === "mismatch"
+            ? "refused"
+            : "served";
+        expect(outcome, `reads[${unitId}]`).toBe(want);
+      }
+    }
+  );
+});
