@@ -538,6 +538,27 @@ parse-time vectors (see `vectors/envelope/` for those).
   bytes are unchanged (the row's declared constants are what's enforced, not a
   hardcoded length). `fixtures/serving/unregistered-algorithm-test-row/` is the
   serving-level confirmation that no real binary has this row reachable today.
+- `ml-dsa-65-ed25519.json` — added 2026-12-08 with the **draft** of RFC-0033 (Track B,
+  PR B1). **No test reads this file and no implementation verifies this algorithm
+  yet.** 26 vectors for the algorithm RFC-0033 proposes to register,
+  `ML-DSA-65-Ed25519` (construction `rfc10073-mldsa-ed25519`: the RFC 10073 composite
+  `id-MLDSA65-Ed25519-SHA512` with application context `KCP-MANIFEST-SIG-V1`): two
+  valid KCP signatures made by two different libraries, the rejections RFC-0033 §4.4
+  lists (each half tampered, wrong context at either of the two places a context
+  applies, components over the raw message, wrong lengths, wrong OID, wrong parameter
+  set), and the RFC 10073 Appendix E vectors for this algorithm as an oracle not
+  written here. Two differences from the files above:
+  - Each vector has a `context_b64` member: the application context the test passes
+    to the construction. It is a test input only. A production verifier always uses
+    the row's context and cannot be given another; the vectors with a different
+    context exist to check the combiner against RFC 10073's own vectors and to show
+    that signatures under any other context are rejected.
+  - The file carries the proposed row as `proposed_registry_row`. **The row is not in
+    `registry/signature-algorithms.json`**, which still has one row: all four
+    implementations' registry tests compare their table with that whole file and
+    fail if a second row is added before they implement it (RFC-0033 §3.2 and
+    Appendix A.6). PR B2 adds the row to the registry file, together with the change
+    to those tests.
 
 ### `vectors/envelope/*.json` — function-level envelope-parsing vectors
 
