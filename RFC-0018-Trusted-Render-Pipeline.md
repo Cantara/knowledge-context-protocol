@@ -1,6 +1,6 @@
 # RFC-0018: Trusted Render Pipeline
 
-**Status:** Accepted — promoted to [SPEC.md](./SPEC.md) §16 (v0.16). This document remains the design rationale, threat model (T1–T8), and full conformance reference.
+**Status:** Accepted — promoted to [SPEC.md](./SPEC.md) §16 (v0.16). This document remains the design rationale, threat model (T1–T12, see §2), and full conformance reference.
 **Author:** Thor Henning Hetland (eXOReaction AS)
 **Created:** 2026-06-11
 **Target version:** v0.16 (originally drafted targeting v0.15; renumbered when the spec skipped 0.15 to re-sync with CLI versioning)
@@ -100,6 +100,16 @@ asked to "take a quick look at."
 | T6 | Indirect prompt injection via referenced content | Imperative content in the *files* that units point to, loaded after a clean render |
 | T7 | Signature stripping | Tampered manifest re-published without its signature to downgrade from `failed` to `unsigned` |
 | T8 | Rendered-artifact spoofing | Repository ships a forged, pre-made `kcp-rendered.yaml` claiming `tier: trusted`, bypassing the renderer entirely |
+
+Later RFCs add rows to this table. They are defined in those documents
+and listed here so the table can be read as a whole:
+
+| # | Threat | Added by |
+|---|--------|----------|
+| T9 | Manifest relocation | RFC-0019 |
+| T10 | Composition include substitution | RFC-0022 |
+| T11 | Rogue representative | RFC-0024 |
+| T12 | Algorithm confusion: the signature envelope declares one algorithm and carries a key or signature for another, or an allowlisted `key_id` is presented with a different algorithm | RFC-0032 (Draft) |
 
 ### 2.1 Scope boundary: the map versus the territory
 
@@ -299,28 +309,62 @@ been pinned. Consumers with a non-empty allowlist scope SHOULD therefore
 treat unknown-origin manifests as at most `unsigned` with a warning, and
 MAY configure strict mode (`unknown_origin: failed`) to refuse them.
 
-### 4.2 Signature mechanism (RFC-0004 amendment)
+### 4.2 Signature mechanism (RFC-0004 amendment; revised by RFC-0032)
+
+> **Revision note.** This section was rewritten by RFC-0032, which is a
+> Draft. The earlier text said the envelope "is JWS (RFC 7515), detached,
+> over the canonical manifest bytes" and that "other JWS algorithms MAY be
+> supported". No implementation has ever produced or accepted a JWS, and
+> the second sentence was the specification-level cause of an
+> algorithm-confusion defect (RFC-0032 §1). The envelope, signed-message
+> and `EdDSA`-only bullets below describe what the implementations do
+> today. The strict parsing rules, the `algorithm` part of the allowlist
+> join and `additional_signatures` are RFC-0032 proposals that are not
+> implemented yet. SPEC.md §3.2 carries the earlier wording until
+> RFC-0032 is promoted.
 
 RFC-0004 defined `trust.content_integrity` (`manifest_hash`, `signing`
 with `method: jws | http_signature`) but deferred it as awaiting wider
 deployment. This RFC **activates that block** for render-pipeline
 consumers and profiles it:
 
-- The signature envelope is JWS (RFC 7515), detached, over the canonical
-  manifest bytes, as already sketched in RFC-0004.
-- **Mandatory-to-implement algorithm: `EdDSA` (Ed25519, RFC 8037).**
-  Renderers MUST support EdDSA verification; producers SHOULD sign with
-  it. Other JWS algorithms MAY be supported but MUST NOT be required for
-  conformance.
-- `signing.key_id` (RFC-0004) is the join key against the consumer
-  allowlist (§9).
+- **Envelope.** A manifest's signature is carried in a *detached
+  signature envelope*: a JSON file at `<manifest>.sig` with the members
+  `key_id`, `algorithm`, `public_key`, `signature` and, optionally,
+  `additional_signatures` (RFC-0032 §3, §6). `signing.method: jws`
+  denotes this envelope. The name is historical: the envelope borrows a
+  JOSE algorithm name but is not an RFC 7515 serialization, and verifiers
+  MUST NOT accept a JWS compact or JSON serialization in its place.
+- **Signed message.** The signed message is the exact byte content of the
+  manifest file as retrieved. There is no canonicalization step.
+- **Algorithm registry.** `algorithm` MUST be a name in the KCP Signature
+  Algorithm Registry (RFC-0032 §4). The registry fixes, per algorithm,
+  the public-key encoding, the signature encoding and the signing input.
+- **Mandatory-to-implement algorithm: `EdDSA`** (Ed25519, RFC 8032, pure
+  mode, over the signed message). Verifiers MUST support it; producers
+  SHOULD sign with it. It is the only registered algorithm. Existing
+  `EdDSA` signatures remain valid.
+- **Fail closed.** A verifier MUST assign tier `failed` to any envelope
+  that is malformed (RFC-0032 §3.3), or whose top-level `algorithm` is
+  absent, is not a string, or names an algorithm the verifier does not
+  implement in the current runtime. A verifier MUST NOT infer the
+  algorithm from the key material, MUST NOT substitute another algorithm,
+  and MUST confirm that the key and signature have exactly the encoding
+  the registry specifies for the declared algorithm before attempting
+  verification.
+- **Allowlist join.** A signature has allowlist standing only if
+  `key_id`, `algorithm` and `public_key` all equal those of one allowlist
+  entry (§9). An entry without `algorithm` is an `EdDSA` entry.
 - `http_signature` (RFC 9421) remains valid for transport-level integrity
   in federation fetches but does not participate in tiering: tiering is
   computed over the manifest artifact, not the channel it arrived on.
 
-This is a one-line status change to RFC-0004 (deferred → active for
-renderer consumers) plus the MTI algorithm profile above. No RFC-0004
-field changes shape.
+The sentence "Other JWS algorithms MAY be supported" is withdrawn: an
+algorithm that is not in the registry MUST be rejected.
+
+For RFC-0004 this remains a status change (deferred → active for
+renderer consumers) plus the profile above. No RFC-0004 field changes
+shape.
 
 ---
 
@@ -587,15 +631,25 @@ determinism (C1) forbids it in the output.
 # ~/.kcp/trusted-keys.yaml
 version: 1
 keys:
-  - key_id: "cantara-org-2026"        # joins against signing.key_id (RFC-0004)
-    method: jws
-    algorithm: EdDSA                   # MTI profile, §4.2
-    public_key: "base64…"
+  - key_id: "cantara-org-2026"        # joins against the envelope's key_id (§4.2)
+    algorithm: EdDSA                   # optional — an entry without it is an EdDSA entry
+    public_key: "MCowBQYDK2VwAyEA…"    # canonical base64 DER SubjectPublicKeyInfo
     source_url: "https://cantara.no/.well-known/kcp-signing-key"
     added: "2026-06-11"
     scope:                             # optional — creates a signing
       domains: ["cantara.no", "github.com/Cantara"]   # expectation, §4.1
 ```
+
+*(Example and the next paragraph revised by RFC-0032, Draft. The
+`algorithm` part of the join is not implemented yet; today's
+implementations join on `key_id` and `public_key`.)*
+
+`algorithm` names the registry algorithm the key is allowlisted for
+(RFC-0032 §4); an entry without it is an `EdDSA` entry. A signature
+matches an entry only if `key_id`, `algorithm` and `public_key` are all
+equal. `public_key` is compared as a string and MUST be canonical base64.
+The earlier example also showed `method: jws` in each entry; no
+implementation ever read that field, and it is ignored if present.
 
 A `scope` does double duty: it constrains what the key may verify *and*
 pins the listed origins to require signatures (§4.1). An entry without
@@ -682,7 +736,10 @@ simulation tests provide a starting seed for (a).
 - **RFC-0004** supplies the provenance and signature metadata this RFC
   consumes. This RFC activates RFC-0004's deferred `content_integrity`
   block for renderer consumers and profiles EdDSA as the
-  mandatory-to-implement JWS algorithm (§4.2). Field shapes are unchanged.
+  mandatory-to-implement algorithm for the signature envelope (§4.2,
+  revised by RFC-0032, Draft — the envelope borrows the JOSE algorithm
+  name `EdDSA` but is not an RFC 7515 serialization). Field shapes are
+  unchanged.
 - **RFC-0012** supplies the claim-provenance vocabulary the render output
   reuses. This RFC adds one value, `declared`, with confidence bounds
   (§5.1).
