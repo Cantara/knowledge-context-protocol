@@ -134,6 +134,38 @@ class KcpSignatureEnvelopeTest {
                 "deeply nested ignored member must be rejected as malformed, not crash the JVM");
     }
 
+    @Test
+    void emptyAdditionalSignaturesArrayIsTreatedAsAbsentEvenUnderNonEdDsaTopLevelAlgorithm() {
+        // RFC-0032 S6.2, final sentence: "An empty array is permitted and is the same as
+        // an absent member." That must hold before rule 1 (top-level algorithm must be
+        // EdDSA) is even evaluated: an envelope with a non-EdDSA top-level algorithm and
+        // additional_signatures: [] is well-formed here, not malformed -- the
+        // unregistered algorithm is a KcpIntegrity-time verification failure, not a
+        // KcpSignatureEnvelope.parse-time Malformed. Mirrors
+        // bridge/typescript/tests/integrity.test.ts (PR #270).
+        String sig = "{\"key_id\":\"k\",\"algorithm\":\"FOOBAR\","
+                + "\"public_key\":\"" + canonicalPublicKey() + "\","
+                + "\"signature\":\"" + canonicalSignature() + "\","
+                + "\"additional_signatures\":[]}";
+        KcpSignatureEnvelope.ParsedEnvelope env =
+                KcpSignatureEnvelope.parse(sig.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(0, env.additional().size());
+    }
+
+    @Test
+    void nonEmptyAdditionalSignaturesStillAppliesRule1UnderNonEdDsaTopLevelAlgorithm() {
+        // Contrast case: a non-empty additional_signatures container is not "the same as
+        // absent" -- rule 1 still applies, and this is malformed.
+        String sig = "{\"key_id\":\"k\",\"algorithm\":\"FOOBAR\","
+                + "\"public_key\":\"" + canonicalPublicKey() + "\","
+                + "\"signature\":\"" + canonicalSignature() + "\","
+                + "\"additional_signatures\":[{\"key_id\":\"k2\",\"algorithm\":\"EdDSA\","
+                + "\"public_key\":\"" + canonicalPublicKey() + "\","
+                + "\"signature\":\"" + canonicalSignature() + "\"}]}";
+        byte[] raw = sig.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThrows(KcpSignatureEnvelope.Malformed.class, () -> KcpSignatureEnvelope.parse(raw));
+    }
+
     private static String canonicalPublicKey() {
         return "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM=";
     }
