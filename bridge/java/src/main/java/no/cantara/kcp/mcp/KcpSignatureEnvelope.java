@@ -126,7 +126,12 @@ final class KcpSignatureEnvelope {
         }
 
         List<Candidate> additional = List.of();
-        if (topLevel.additionalSignatures != null) {
+        // RFC-0032 S6.2, final sentence: "An empty array is permitted and is the same as
+        // an absent member." That applies before rule 1 (and every other S6.2 rule) is
+        // evaluated, so a present-but-empty additional_signatures array must be treated
+        // as absent -- including skipping rule 1's top-level-algorithm check -- rather
+        // than evaluated against it.
+        if (topLevel.additionalSignatures != null && !topLevel.additionalSignatures.isEmpty()) {
             // RFC-0032 S6.2 rule 1.
             if (!"EdDSA".equals(topLevel.algorithm)) {
                 throw new Malformed("additional_signatures present under a non-EdDSA top-level algorithm");
