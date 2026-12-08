@@ -286,10 +286,45 @@ export function effectiveDeniesToken(
   return scopes.some((scope) => deniesToken(scope, dimension, token));
 }
 
+export interface ValidateOptions {
+  /**
+   * Whether a unit's declared `content_hash` is recomputed against the file
+   * on disk and reported as an ERROR on mismatch (RFC-0019 §3.1). Default
+   * `true` — this is what `kcp validate` and `kcp sign --update-hashes`
+   * rely on to catch a stale hash before signing, and changing that default
+   * would defeat their purpose.
+   *
+   * The TypeScript bridge (`createKcpServer`, this repo's only caller of this
+   * flag) passes `false`: for a server, whether one unit's content_hash
+   * matches disk right now is a per-read concern (`content.ts`'s
+   * `readUnitContent`, RFC-0019 §3.3 — refuses that one read), not a reason
+   * to refuse the whole manifest at startup. That is the same posture
+   * `validate()` already takes toward `kind: skill/service/executable`
+   * (NEVER_LOAD_KINDS), which it never treats as a parse-time error either —
+   * both gates live at the serving chokepoint, not here. Python's
+   * `create_server` and Java's `KcpServer.buildResources` are separate
+   * implementations that never call this function at all, so they never run
+   * this disk-recompute check at startup either way — `false` here keeps the
+   * TypeScript bridge's `server_startup` outcome for
+   * `conformance/fixtures/serving/content-hash-mismatch` ("ok") in line with
+   * those two.
+   *
+   * This specific direction (loosen TS at startup, rather than tighten
+   * Python/Java to match TS's prior fail-closed behavior) is a judgment
+   * call the design doc flagged as needing explicit sign-off, not an
+   * obvious bug fix — see `.claude/pqc-design/design-v1.md` §12, open
+   * question 14, for the status of that decision and the competing
+   * alternative.
+   */
+  checkContentHashAgainstDisk?: boolean;
+}
+
 export function validate(
   manifest: KnowledgeManifest,
-  manifestDir?: string
+  manifestDir?: string,
+  opts: ValidateOptions = {}
 ): ValidationResult {
+  const { checkContentHashAgainstDisk = true } = opts;
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -520,7 +555,7 @@ export function validate(
         );
       } else if (!ch.value || !/^[0-9a-fA-F]+$/.test(ch.value)) {
         errors.push(`${ctx}: content_hash.value must be a hex digest`);
-      } else if (manifestDir && unit.path) {
+      } else if (checkContentHashAgainstDisk && manifestDir && unit.path) {
         const resolved = resolve(join(manifestDir, unit.path));
         if (resolved.startsWith(resolve(manifestDir)) && existsSync(resolved)) {
           const observed = computeContentDigest(resolved, ch.algorithm);

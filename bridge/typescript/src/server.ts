@@ -264,7 +264,14 @@ export function createKcpServer(
   }
 
   const manifest = parseFile(resolvedPath);
-  const result = validate(manifest, primaryDir);
+  // checkContentHashAgainstDisk: false — a stale content_hash is refused per-read
+  // by readUnitContent (RFC-0019 §3.3), the same posture already taken toward
+  // kind: skill/service/executable (NEVER_LOAD_KINDS); it must not refuse the
+  // whole server at startup here, matching the Python and Java bridges, which
+  // never run this disk-recompute check in their startup path at all (see
+  // shared/src/validator.ts's ValidateOptions doc and
+  // conformance/fixtures/serving/content-hash-mismatch).
+  const result = validate(manifest, primaryDir, { checkContentHashAgainstDisk: false });
 
   if (warnOnValidation && result.warnings.length > 0) {
     for (const w of result.warnings) {
@@ -320,7 +327,7 @@ export function createKcpServer(
       continue;
     }
 
-    const subResult = validate(subManifest, subDir);
+    const subResult = validate(subManifest, subDir, { checkContentHashAgainstDisk: false });
     if (warnOnValidation && subResult.warnings.length > 0) {
       for (const w of subResult.warnings) {
         process.stderr.write(`  [kcp-mcp] warning (${resolvedSub}): ${w}\n`);
