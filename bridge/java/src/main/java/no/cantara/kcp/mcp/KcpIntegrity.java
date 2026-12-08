@@ -6,27 +6,28 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyFactory;
 import java.security.MessageDigest;
-import java.security.PublicKey;
-import java.security.Signature;
-import java.security.spec.X509EncodedKeySpec;
-import java.util.Base64;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * KCP bridge content-integrity gate (RFC-0018 / RFC-0019) — Java port.
+ * KCP bridge content-integrity gate (RFC-0018 / RFC-0019 / RFC-0032) — Java port.
  *
  * {@code kcp render} already verifies a manifest's detached signature, recomputes
  * per-unit content_hash digests, and fails closed on {@code kind: skill}/{@code service}/
  * {@code executable} units (NEVER_LOAD_KINDS, S4.3a). None of that ran in the Java
- * bridge's serving path. This mirrors bridge/typescript/src/integrity.ts exactly
- * (same wire format for {@code <manifest>.sig} and {@code trusted-keys.yaml}, same
- * tier semantics) — not the full tier/origin-pinning model, which stays CLI-only.
+ * bridge's serving path. This mirrors bridge/typescript/src/integrity.ts (same tier
+ * semantics) — not the full tier/origin-pinning model, which stays CLI-only.
+ *
+ * The {@code <manifest>.sig} envelope itself — strict parsing, the algorithm registry,
+ * allowlist binding and {@code additional_signatures} — is RFC-0032; see
+ * {@link KcpSignatureEnvelope} and {@link KcpSignatureRegistry}. {@code trusted-keys.yaml}
+ * (the allowlist) is unaffected by RFC-0032 and stays YAML.
  */
 final class KcpIntegrity {
 
@@ -53,65 +54,96 @@ final class KcpIntegrity {
 
     /**
      * Verify a manifest's detached {@code <manifest>.sig} against a trusted-keys
-     * allowlist (RFC-0018 S4.2 EdDSA profile). Fails closed: a {@code .sig} present
-     * but invalid or unparseable is {@code FAILED}, never silently ignored. An
+     * allowlist (RFC-0032 S5 verification procedure). Fails closed: a {@code .sig}
+     * present but malformed, unregistered, or cryptographically invalid is
+     * {@code FAILED}, never silently ignored and never an unhandled error (S3.3). An
      * absent {@code .sig} is {@code UNSIGNED}, not an error — matches render.ts's
-     * no-pinning-info default.
+     * no-pinning-info default. This bridge does not implement origin scope pinning
+     * (RFC-0018 S4.1 is CLI-only), so the tier is always TRUSTED or KNOWN once a
+     * signature is present and verifies — never the pinned-origin FAILED case.
      */
-    @SuppressWarnings("unchecked")
     static SignatureStatus verifyManifestSignature(Path manifestPath, Path keysPath) {
         Path sigPath = manifestPath.resolveSibling(manifestPath.getFileName() + ".sig");
         if (!Files.exists(sigPath)) {
             return new SignatureStatus(Tier.UNSIGNED, null, null);
         }
 
-        Map<String, Object> sig;
+        KcpSignatureEnvelope.ParsedEnvelope envelope;
         try {
-            Object doc = yamlReader().load(Files.readString(sigPath));
-            if (!(doc instanceof Map)) {
-                return new SignatureStatus(Tier.FAILED, null, "unparseable signature file");
+            envelope = KcpSignatureEnvelope.parse(Files.readAllBytes(sigPath));
+        } catch (KcpSignatureEnvelope.Malformed e) {
+            return new SignatureStatus(Tier.FAILED, null, "malformed signature envelope: " + e.getMessage());
+        } catch (Exception e) {
+            // RFC-0032 S3.3: "A verifier MUST reach [malformed] without raising an
+            // unhandled error" — any other failure reading the file is FAILED, not a crash.
+            return new SignatureStatus(Tier.FAILED, null, "unreadable signature file: " + e.getMessage());
+        }
+
+        byte[] manifestBytes;
+        try {
+            manifestBytes = Files.readAllBytes(manifestPath);
+        } catch (IOException e) {
+            return new SignatureStatus(Tier.FAILED, envelope.top().keyId(), "unreadable manifest: " + e.getMessage());
+        }
+
+        List<KcpSignatureEnvelope.Candidate> candidates = new ArrayList<>();
+        candidates.add(envelope.top());
+        candidates.addAll(envelope.additional());
+
+        // RFC-0032 S5.1/S5.4: evaluate every candidate, top level first, in envelope
+        // order. The top level is never skipped: an unregistered/unimplemented or
+        // cryptographically invalid top-level signature is fatal (FAILED). An
+        // additional candidate this runtime does not implement is recorded and
+        // surfaced (S6.3) but never fatal and never contributes to the tier; an
+        // additional candidate this runtime DOES implement is fatal if it fails,
+        // exactly like the top level.
+        KcpSignatureEnvelope.Candidate determining = null;
+        for (int idx = 0; idx < candidates.size(); idx++) {
+            KcpSignatureEnvelope.Candidate c = candidates.get(idx);
+            boolean isTop = idx == 0;
+            KcpSignatureRegistry.VerifyResult result =
+                    KcpSignatureRegistry.verifyCandidate(KcpSignatureRegistry.PRODUCTION_TABLE, c, manifestBytes);
+
+            if (result == KcpSignatureRegistry.VerifyResult.UNSUPPORTED) {
+                if (isTop) {
+                    return new SignatureStatus(Tier.FAILED, c.keyId(),
+                            "unregistered or unimplemented algorithm: " + c.algorithm());
+                }
+                System.err.println("kcp: additional signature algorithm '" + c.algorithm()
+                        + "' (key_id=" + c.keyId() + ") is not implemented by this verifier"
+                        + " and was not verified (RFC-0032 S6.3)");
+                continue;
             }
-            sig = (Map<String, Object>) doc;
-        } catch (Exception e) {
-            return new SignatureStatus(Tier.FAILED, null, "unparseable signature file: " + e.getMessage());
+            if (result == KcpSignatureRegistry.VerifyResult.INVALID) {
+                return new SignatureStatus(Tier.FAILED, c.keyId(),
+                        isTop ? "signature verification failed"
+                              : "additional signature verification failed (key_id=" + c.keyId() + ")");
+            }
+
+            // result == VALID
+            if (determining == null
+                    && isAllowlisted(keysPath, c.keyId(), c.algorithm(), c.publicKeyB64())) {
+                determining = c;
+            }
         }
 
-        String keyId = asString(sig.get("key_id"));
-        String algorithm = asString(sig.get("algorithm"));
-        String publicKeyB64 = asString(sig.get("public_key"));
-        String signatureB64 = asString(sig.get("signature"));
-
-        if (!"EdDSA".equals(algorithm) || publicKeyB64 == null || signatureB64 == null) {
-            return new SignatureStatus(Tier.FAILED, keyId, "malformed signature file");
+        if (determining != null) {
+            return new SignatureStatus(Tier.TRUSTED, determining.keyId(), null);
         }
-
-        boolean valid;
-        try {
-            byte[] manifestBytes = Files.readAllBytes(manifestPath);
-            byte[] publicKeyDer = Base64.getDecoder().decode(publicKeyB64);
-            byte[] signatureBytes = Base64.getDecoder().decode(signatureB64);
-
-            KeyFactory kf = KeyFactory.getInstance("Ed25519");
-            PublicKey publicKey = kf.generatePublic(new X509EncodedKeySpec(publicKeyDer));
-
-            Signature verifier = Signature.getInstance("Ed25519");
-            verifier.initVerify(publicKey);
-            verifier.update(manifestBytes);
-            valid = verifier.verify(signatureBytes);
-        } catch (Exception e) {
-            return new SignatureStatus(Tier.FAILED, keyId, "signature verification error: " + e.getMessage());
-        }
-
-        if (!valid) {
-            return new SignatureStatus(Tier.FAILED, keyId, "signature verification failed");
-        }
-
-        boolean trusted = isAllowlisted(keysPath, keyId, publicKeyB64);
-        return new SignatureStatus(trusted ? Tier.TRUSTED : Tier.KNOWN, keyId, null);
+        return new SignatureStatus(Tier.KNOWN, envelope.top().keyId(), null);
     }
 
+    /**
+     * RFC-0032 S5.3 allowlist binding: a candidate has allowlist standing only if
+     * {@code key_id}, {@code algorithm} and {@code public_key} all equal one allowlist
+     * entry. An entry without {@code algorithm} is read as an {@code EdDSA} entry; an
+     * entry that lacks {@code key_id} or {@code public_key} matches nothing (this is
+     * now the whole reason a candidate's own {@code key_id} can never be absent either:
+     * RFC-0032 S3.3 rule 6 makes an envelope with no {@code key_id} malformed before it
+     * ever reaches this method).
+     */
     @SuppressWarnings("unchecked")
-    private static boolean isAllowlisted(Path keysPath, String keyId, String publicKeyB64) {
+    private static boolean isAllowlisted(Path keysPath, String keyId, String algorithm, String publicKeyB64) {
         if (keysPath == null || !Files.exists(keysPath)) return false;
         try {
             Object doc = yamlReader().load(Files.readString(keysPath));
@@ -119,9 +151,17 @@ final class KcpIntegrity {
             Object keysObj = docMap.get("keys");
             if (!(keysObj instanceof List<?> keys)) return false;
             for (Object k : keys) {
-                if (k instanceof Map<?, ?> entry
-                        && keyId != null && keyId.equals(asString(entry.get("key_id")))
-                        && publicKeyB64.equals(asString(entry.get("public_key")))) {
+                if (!(k instanceof Map<?, ?> entry)) continue;
+                String entryKeyId = asString(entry.get("key_id"));
+                String entryPublicKey = asString(entry.get("public_key"));
+                if (entryKeyId == null || entryPublicKey == null) {
+                    continue; // S5.3: an entry lacking either matches nothing.
+                }
+                String entryAlgorithm = asString(entry.get("algorithm"));
+                if (entryAlgorithm == null) {
+                    entryAlgorithm = "EdDSA"; // S5.3/S7: absent algorithm means an EdDSA entry.
+                }
+                if (entryKeyId.equals(keyId) && entryAlgorithm.equals(algorithm) && entryPublicKey.equals(publicKeyB64)) {
                     return true;
                 }
             }
