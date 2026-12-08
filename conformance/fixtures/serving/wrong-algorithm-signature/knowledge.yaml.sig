@@ -1,0 +1,1 @@
+{"key_id":"conformance-key-wrong-alg","algorithm":"EdDSA","public_key":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFOoqDy/Au9ALC7jtcUfrhMs+NWkHo005VxpZwrORKXkRLHCLpnsEEzlcHixcceBO8VN6NAbyYDX078KeI69EaQ==","signature":"MEUCIQDpEwu6GuKpNEK/rHP7OKhH5pMjRkOuusuEB+ySh/doDQIgFPr/eUGlAKQm+76M7iNd2hjeSUIN4exQoDe3mtwirso="}

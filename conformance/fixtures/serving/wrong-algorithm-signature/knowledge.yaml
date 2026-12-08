@@ -1,0 +1,16 @@
+kcp_version: "0.6"
+project: conformance-serving-wrong-algorithm-signature
+version: 1.0.0
+updated: "2026-12-08"
+language: en
+license: "Apache-2.0"
+indexing: open
+
+units:
+  - id: hashed-doc
+    path: doc.md
+    intent: "RFC-0018 S4.2 MTI case: a cryptographically VALID signature whose actual key is not Ed25519, with the sig file dishonestly declaring algorithm: EdDSA. A conformant bridge must still refuse this at startup -- checking the declared algorithm string alone is not enough, since that field is attacker-controlled; the bridge must also confirm the key itself is Ed25519."
+    scope: global
+    audience: [human, agent]
+    triggers: [wrong-algorithm]
+    kind: knowledge
