@@ -32,7 +32,7 @@ signing:
   signature: https://cantara.github.io/knowledge-context-protocol/knowledge.yaml.sig
 
 # Legacy header fields (preserved for consumers that read them directly)
-kcp_version: "0.32"
+kcp_version: "0.33"
 
 # §3.13 (v0.27): the fixed ordinal authority scale. Declaring it makes every
 # authority_level below a ceiling on this total order — and leaves the planner
@@ -69,7 +69,7 @@ units:
     triggers: [ spec, specification, fields, validation, conformance, yaml, format ]
     content_hash:
       algorithm: sha256
-      value: e5e365c51c3e837204839c20cad496a8bb82ed0cc5a7fe644717d9e8ba2d11c5
+      value: 0517479dc1c923c4f5ad0e1d3206f433f309679110fbca4c043de1636c702e44
 
   - id: proposal
     path: PROPOSAL.md
@@ -170,7 +170,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 8f7c2a4f2eeb55d8643406079771cb879cea403f83f8e76f87842ebf568690b4
+      value: f8ca5bf3da95bfa85a534e0c192fc3706aa6a529101a8b13812452c7bee6e88b
 
   - id: rfc-0005
     path: RFC-0005-Payment-and-Rate-Limits.md
@@ -355,7 +355,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: f1e01599232dc0881c9b94c3c1f774570b461682fa4609eda29d291d8ba5aef8
+      value: 1b18f1d5a691aacd28c7892fc03b3f94163db78ba09ad85fb9ec60755a2b1490
 
   - id: rfc-0017
     path: RFC-0017-Observability-Hooks.md
@@ -606,7 +606,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: a2eb2436030015ecfb679bb6b0c360fe513490a6ec04274e1ffceb9fe2eed5cc
+      value: 7df1ce87e70c4f3fadf10889db37aeb62989e0ccb4bd5076014fd67fc638124c
 
   - id: readme
     path: README.md

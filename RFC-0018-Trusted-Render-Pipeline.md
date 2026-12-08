@@ -109,7 +109,7 @@ and listed here so the table can be read as a whole:
 | T9 | Manifest relocation | RFC-0019 |
 | T10 | Composition include substitution | RFC-0022 |
 | T11 | Rogue representative | RFC-0024 |
-| T12 | Algorithm confusion: the signature envelope declares one algorithm and carries a key or signature for another, or an allowlisted `key_id` is presented with a different algorithm | RFC-0032 (Draft) |
+| T12 | Algorithm confusion: the signature envelope declares one algorithm and carries a key or signature for another, or an allowlisted `key_id` is presented with a different algorithm | RFC-0032 |
 
 ### 2.1 Scope boundary: the map versus the territory
 
@@ -311,17 +311,17 @@ MAY configure strict mode (`unknown_origin: failed`) to refuse them.
 
 ### 4.2 Signature mechanism (RFC-0004 amendment; revised by RFC-0032)
 
-> **Revision note.** This section was rewritten by RFC-0032, which is a
-> Draft. The earlier text said the envelope "is JWS (RFC 7515), detached,
-> over the canonical manifest bytes" and that "other JWS algorithms MAY be
-> supported". No implementation has ever produced or accepted a JWS, and
-> the second sentence was the specification-level cause of an
-> algorithm-confusion defect (RFC-0032 §1). The envelope, signed-message
-> and `EdDSA`-only bullets below describe what the implementations do
-> today. The strict parsing rules, the `algorithm` part of the allowlist
-> join and `additional_signatures` are RFC-0032 proposals that are not
-> implemented yet. SPEC.md §3.2 carries the earlier wording until
-> RFC-0032 is promoted.
+> **Revision note.** This section was rewritten by RFC-0032, now promoted
+> to SPEC.md §3.2/§16.2a (Track A, PR A7). The earlier text said the
+> envelope "is JWS (RFC 7515), detached, over the canonical manifest
+> bytes" and that "other JWS algorithms MAY be supported". No
+> implementation has ever produced or accepted a JWS, and the second
+> sentence was the specification-level cause of an algorithm-confusion
+> defect (RFC-0032 §1). The envelope, signed-message and `EdDSA`-only
+> bullets below describe what the implementations do today. The strict
+> parsing rules and the `algorithm` part of the allowlist join and
+> `additional_signatures`, once RFC-0032 proposals, are implemented
+> (Track A, PRs A2–A6) and normative (SPEC.md §16.2a).
 
 RFC-0004 defined `trust.content_integrity` (`manifest_hash`, `signing`
 with `method: jws | http_signature`) but deferred it as awaiting wider
@@ -640,9 +640,9 @@ keys:
       domains: ["cantara.no", "github.com/Cantara"]   # expectation, §4.1
 ```
 
-*(Example and the next paragraph revised by RFC-0032, Draft. The
-`algorithm` part of the join is not implemented yet; today's
-implementations join on `key_id` and `public_key`.)*
+*(Example and the next paragraph revised by RFC-0032, now promoted —
+Track A, PR A7. The `algorithm` part of the join is implemented across
+all four verifiers as of PRs A2–A6.)*
 
 `algorithm` names the registry algorithm the key is allowlisted for
 (RFC-0032 §4); an entry without it is an `EdDSA` entry. A signature
@@ -737,9 +737,9 @@ simulation tests provide a starting seed for (a).
   consumes. This RFC activates RFC-0004's deferred `content_integrity`
   block for renderer consumers and profiles EdDSA as the
   mandatory-to-implement algorithm for the signature envelope (§4.2,
-  revised by RFC-0032, Draft — the envelope borrows the JOSE algorithm
-  name `EdDSA` but is not an RFC 7515 serialization). Field shapes are
-  unchanged.
+  revised by RFC-0032, now promoted — the envelope borrows the JOSE
+  algorithm name `EdDSA` but is not an RFC 7515 serialization). Field
+  shapes are unchanged.
 - **RFC-0012** supplies the claim-provenance vocabulary the render output
   reuses. This RFC adds one value, `declared`, with confidence bounds
   (§5.1).

@@ -1,6 +1,6 @@
 # Knowledge Context Protocol (KCP) Specification
 
-**Version:** 0.32
+**Version:** 0.33
 **Status:** Draft
 **Date:** 2026-07-24
 **Repository:** github.com/cantara/knowledge-context-protocol
@@ -286,7 +286,8 @@ trust:
       value: "9f2c…"
     signing:
       enabled: true
-      method: jws                   # jws (RFC 7515) | http_signature (RFC 9421)
+      method: jws                   # jws | http_signature (RFC 9421) — "jws" denotes the detached
+                                     # signature envelope of §16.2a, not an RFC 7515 serialization
       verification_url: "https://acme.com/.well-known/kcp-signing-key"
       key_id: "acme-org-2026"
 ```
@@ -296,16 +297,21 @@ trust:
 | `manifest_hash.algorithm` | REQUIRED if `manifest_hash` present | string | `sha256`, `sha384`, or `sha512`. |
 | `manifest_hash.value` | REQUIRED if `manifest_hash` present | string | Hex-encoded hash of the canonical manifest YAML. |
 | `signing.enabled` | OPTIONAL | boolean | Whether content signing is active. Default: `false`. |
-| `signing.method` | REQUIRED if enabled | string | `jws` (RFC 7515) or `http_signature` (RFC 9421). |
+| `signing.method` | REQUIRED if enabled | string | `jws` (the detached signature envelope of §16.2a) or `http_signature` (RFC 9421). |
 | `signing.verification_url` | RECOMMENDED if enabled | string | URL where the signing key or JWKS can be retrieved. |
-| `signing.key_id` | OPTIONAL | string | Identifier for the specific key used. Consumers join this against their local allowlist (§16.2). |
+| `signing.key_id` | OPTIONAL | string | Identifier for the specific key used. Consumers join this against their local allowlist (§16.2), joined together with the envelope's `algorithm` and `public_key`. |
 
-**Signature profile:** the signature envelope is a detached JWS over the canonical manifest
-bytes. The mandatory-to-implement algorithm is `EdDSA` (Ed25519, RFC 8037): verifiers MUST
-support EdDSA; producers SHOULD sign with it. Other JWS algorithms MAY be supported. The
-`http_signature` method provides transport-level integrity for federation fetches but does
-not participate in trust tiering (§16.2) — tiering is computed over the manifest artifact,
-not the channel it arrived on.
+**Signature profile:** the signature is carried in a detached signature
+envelope, a JSON file at `<manifest>.sig`, over the exact bytes of the
+manifest file (§16.2a). `method: jws` denotes this envelope; it is not
+an RFC 7515 serialization. The envelope's `algorithm` MUST come from the
+KCP Signature Algorithm Registry, in which `EdDSA` (Ed25519) is the only
+entry and is mandatory to implement for verifiers. A verifier MUST
+reject any algorithm it does not implement and MUST NOT infer the
+algorithm from the key. The `http_signature` method provides
+transport-level integrity for federation fetches but does not
+participate in trust tiering (§16.2) — tiering is computed over the
+manifest artifact, not the channel it arrived on.
 
 A signature authenticates *who published* a manifest, never *that its content is safe*.
 Tier semantics are defined in §16.2.
@@ -4483,7 +4489,8 @@ parameters and return currently-active units as usual.
 ## 16. Trusted Render Pipeline (v0.16)
 
 Promoted from [RFC-0018](./RFC-0018-Trusted-Render-Pipeline.md), which remains the design
-rationale and threat-model reference (T1–T8). This section is the normative core.
+rationale and threat-model reference (T1–T12, see RFC-0018 §2). This section is the normative
+core.
 
 KCP's passive-data guarantee holds at the parser level: reading a manifest cannot execute
 anything. It does not hold at the system level if an execution-capable agent ingests raw
@@ -4516,10 +4523,10 @@ Tiering is consumer-side policy computed over producer-side metadata (§3.2
 
 | Tier | Condition | Effect |
 |------|-----------|--------|
-| `trusted` | Valid signature, key on consumer allowlist, origin within key scope | Rendered units eligible for standing context |
-| `known` | Valid signature, key not allowlisted (or allowlisted key outside its scope), **origin not pinned** | Metadata only; agent informed of tier |
+| `trusted` | Valid signature in a registered algorithm (§16.2a), key on consumer allowlist, origin within key scope | Rendered units eligible for standing context |
+| `known` | Valid signature in a registered algorithm (§16.2a), key not allowlisted (or allowlisted key outside its scope), **origin not pinned** | Metadata only; agent informed of tier |
 | `unsigned` | No signature, origin not pinned | Metadata only; agent told content is unauthenticated |
-| `failed` | Invalid signature; **or** a manifest from a pinned origin not carrying a valid signature from a key scoped to that origin (whether unsigned, signed by a non-allowlisted key, or signed by an out-of-scope key) | Render refused; nothing emitted |
+| `failed` | Invalid signature; an unsupported or malformed signature envelope (§16.2a); **or** a manifest from a pinned origin not carrying a valid signature from a key scoped to that origin (whether unsigned, signed by a non-allowlisted key, or signed by an out-of-scope key) | Render refused; nothing emitted |
 | `unrendered` | *(pseudo-tier)* Federated manifest not yet rendered | Pointer only; no content, no traversal |
 
 The consumer allowlist (`~/.kcp/trusted-keys.yaml`) maps `key_id` to public keys, each with
@@ -4557,6 +4564,92 @@ from the claimed origin and byte-comparing. When the `trusted` tier rests on a c
 upgrade, standing-context eligibility is restricted to units with a verified `content_hash` —
 corroboration confirms the manifest's presence at the origin, not the checkout's contents (C14).
 
+### 16.2a Signature envelope and algorithms (RFC-0032)
+
+Promoted from [RFC-0032](./RFC-0032-Signature-Envelope-and-Algorithm-Registry.md). §16.2's "valid
+signature" means a signature envelope that parses under the rules below and whose algorithm is in
+the registry below. This section changes how a signature is parsed and which algorithms a verifier
+may accept; it registers no new algorithm — every well-formed `EdDSA` envelope that verified before
+this section verifies identically after it, and every existing allowlist file keeps working
+unchanged (an entry without `algorithm` is read as an `EdDSA` entry).
+
+**Envelope.** A manifest's signature is carried in a detached signature envelope: one JSON object
+(RFC 8259), UTF-8 encoded, in a file named `<manifest>.sig` beside the manifest (for an HTTP(S)
+manifest, at the manifest URL with `.sig` appended).
+
+| Member | Required | Type | Rule |
+|--------|----------|------|------|
+| `key_id` | yes | string, non-empty | Allowlist join key. A lookup hint only — not covered by the signature. |
+| `algorithm` | yes | string | A name in the KCP Signature Algorithm Registry below, compared byte for byte, case-sensitive. |
+| `public_key` | yes | string | Canonical base64 of the DER SubjectPublicKeyInfo of the signing key, in the encoding the registry gives for `algorithm`. |
+| `signature` | yes | string | Canonical base64 of the signature bytes, in the encoding the registry gives for `algorithm`. |
+| `additional_signatures` | no | array | Further signatures over the same manifest bytes — see "Additional signatures" below. |
+
+A verifier MUST ignore any other top-level member and MUST NOT let its presence change the result.
+The signed message is the exact byte content of the manifest file as retrieved; there is no
+canonicalization step. The envelope borrows the JOSE algorithm name `EdDSA` and nothing else — it
+has no protected header and no JWS signing input, and a verifier MUST NOT accept an RFC 7515 compact
+or JSON serialization in its place.
+
+**Strict parsing.** A verifier MUST assign tier `failed` — without raising an unhandled error — if
+any of the following holds:
+
+1. The file is larger than 65 536 bytes.
+2. The file is not valid UTF-8, or starts with a byte order mark.
+3. The content is not exactly one JSON value (RFC 8259), optionally surrounded by JSON whitespace —
+   no empty file, trailing content, comments, or YAML that is not also JSON; a verifier MUST use a
+   JSON parser, not a YAML parser.
+4. The JSON value is not an object, or the object has two members with the same name.
+5. `key_id`, `algorithm`, `public_key` or `signature` is absent or is not a string, or `key_id` is
+   the empty string.
+6. `public_key` or `signature` is not canonical base64 (RFC 4648 §4, standard alphabet, padded, no
+   whitespace): decoding and re-encoding the string must yield the identical string.
+7. `additional_signatures` is present and violates a shape rule under "Additional signatures" below.
+
+Member values are compared as sequences of Unicode code points, with no normalization and no case
+folding.
+
+**Algorithm registry.** The KCP Signature Algorithm Registry is the complete, closed list of
+algorithms a conforming verifier may accept; a name that is not a row MUST be rejected, and a
+verifier MUST NOT infer the algorithm from the key material or substitute one algorithm for
+another.
+
+| `name` | Requirement | `public_key` after base64 decoding | `signature` after base64 decoding | Verification |
+|--------|-------------|-------------------------------------|------------------------------------|---------------|
+| `EdDSA` | Mandatory to implement for verifiers | exactly 44 bytes: `302a300506032b6570032100` followed by the 32-byte key | exactly 64 bytes | Ed25519 per RFC 8032 §5.1.7, pure mode (no context, no pre-hash) |
+
+An implementation keeps the registry as a constant table in its own code — never loaded from disk
+or network at run time — confirms the key and signature encoding before attempting cryptographic
+verification, and treats every error its cryptographic library raises during these steps as a
+failed verification, not an unhandled error. A later RFC may register further rows; `EdDSA`
+(Ed25519) remains the only entry under this version.
+
+**Allowlist binding.** A verified candidate has allowlist standing only if the consumer allowlist
+contains an entry whose `key_id`, `algorithm` (an entry without `algorithm` is read as an `EdDSA`
+entry) and `public_key` all equal the candidate's, compared as strings; in the renderer, the entry
+must also have no `scope` or a scope covering the manifest's origin (§16.2). An entry missing
+`key_id` or `public_key`, or whose `algorithm` is present but not a registered name, matches
+nothing — a verifier SHOULD warn about the latter. The candidate that determines the tier is the
+first candidate, in envelope order with the top level first, that has allowlist standing; if none
+has, it is the top-level candidate, and this choice is part of the render's determinism contract
+(C1).
+
+**Additional signatures.** `additional_signatures` lets one envelope carry more than one signature
+over the same manifest bytes, so a producer can add a signature under a new key without breaking
+verifiers that predate this mechanism (they ignore the unknown member and verify only the top
+level). It is malformed (strict-parsing rule 7 above) if the top-level `algorithm` is not `EdDSA`,
+the value is not an array of at most 4 objects, or any element has a member other than `key_id`,
+`algorithm`, `public_key`, `signature` (no nesting), lacks one of those four, has a repeated member
+name, an empty `key_id`, or a `public_key`/`signature` that is not canonical base64.
+
+The top-level signature is never skipped: if it fails, the tier is `failed` regardless of the
+additional entries. Every additional entry whose algorithm the verifier implements is verified the
+same way, and the tier is `failed` if any of them fails. An entry whose algorithm the verifier does
+not implement is recorded as unsupported and surfaced — in render output or as a bridge warning —
+never silently dropped, and it never contributes to the tier.
+
+**Conformance:** C23–C25 — see §16.5.
+
 ### 16.3 Sanitization
 
 - **Schema whitelist.** Output contains only fields in the render schema (identifiers, paths,
@@ -4592,7 +4685,7 @@ minimum trigger `on_failure: warn` (§3.6). Pinning applies per-edge.
 
 ### 16.5 Renderer conformance
 
-A conforming renderer satisfies C1–C10 (RFC-0018), C11–C14 (RFC-0019, v0.18), C15 (RFC-0020, v0.19), C16 (v0.20), C17 (RFC-0022, v0.21), C18 (RFC-0021, v0.21), C19–C21 (RFC-0004/0002, v0.22), and C22 (RFC-0024, v0.26):
+A conforming renderer satisfies C1–C10 (RFC-0018), C11–C14 (RFC-0019, v0.18), C15 (RFC-0020, v0.19), C16 (v0.20), C17 (RFC-0022, v0.21), C18 (RFC-0021, v0.21), C19–C21 (RFC-0004/0002, v0.22), C22 (RFC-0024, v0.26), and C23–C25 (RFC-0032):
 
 - **C1–C10** (RFC-0018): determinism (C1), fail-closed emission (C2), schema-only output (C3),
   no `load_eligible: true` on executable/service/unknown kinds — nor on a `kind: skill` unit
@@ -4672,6 +4765,18 @@ A conforming renderer satisfies C1–C10 (RFC-0018), C11–C14 (RFC-0019, v0.18)
   (file/git) retrieval is out of scope, governed by origin evidence (C13). A KCP-aware MCP server
   whose default manifest's `serving.mcp` list omits the server's own public URL SHOULD warn at
   startup (Level 2 SHOULD — a server may not know its public URL).
+- **C23** (RFC-0032, envelope and registry). Parses `<manifest>.sig` as a JSON object under the
+  strictness rules of §16.2a and assigns `failed` to an envelope that violates them, without
+  raising an unhandled error; assigns `failed` when the top-level `algorithm` is not a registered
+  name the implementation supports in the current runtime; never infers the algorithm from key
+  material; checks the registry's exact key and signature encodings before verifying.
+- **C24** (RFC-0032, allowlist binding). Grants allowlist standing only on equality of `key_id`,
+  `algorithm` and `public_key` with one allowlist entry, reading an entry without `algorithm` as
+  `EdDSA`; records the algorithm of the candidate that determined the tier.
+- **C25** (RFC-0032, additional signatures). Accepts `additional_signatures` only under a
+  top-level `EdDSA` envelope and only in the shape of §16.2a; verifies every candidate it
+  implements and assigns `failed` if any of those fails; records, and never silently ignores,
+  candidates it does not implement.
 
 The reference implementation is `kcp render` in [`cli/`](./cli/); the render validation corpus
 lives in [`experiments/rfc-0018-render/`](./experiments/rfc-0018-render/) (cases A10–A12, B17–B20
