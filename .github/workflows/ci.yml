@@ -169,6 +169,29 @@ jobs:
             && echo "sub-manifests: PASS" \
             || { echo "sub-manifests: FAIL"; exit 1; }
 
+  cli-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: |
+          cd cli
+          npm ci
+
+      - name: Run tests
+        run: |
+          cd cli
+          npm test
+
   conformance-java:
     runs-on: ubuntu-latest
     steps:
@@ -266,8 +289,9 @@ jobs:
       - run: npm run build
       - run: npm publish --provenance --access public
 
-  # Publishes @cantara.no/kcp (cli/) the same way. No other CI job covers cli/,
-  # so this job runs its build and test suite itself before publishing.
+  # Publishes @cantara.no/kcp (cli/) the same way. cli-tests already gates pull
+  # requests, but this job runs build + test again itself (release tags can be
+  # pushed straight from a maintainer's machine, bypassing a PR) before publishing.
   # (The name is scoped: npm's typosquat filter rejects `kcp-cli` — too similar
   # to cp-cli/cpy-cli — and the bare `kcp` name is held by an unrelated package.)
   publish-cli:
