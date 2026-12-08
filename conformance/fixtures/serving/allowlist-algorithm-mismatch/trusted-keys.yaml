@@ -1,0 +1,10 @@
+# Same key_id and public_key as fixtures/serving/clean-signed/trusted-keys.yaml,
+# but with an `algorithm` field that does not equal the signature's actual
+# algorithm (EdDSA). RFC-0032 S5.3 makes key_id + algorithm + public_key one
+# join unit: before that rule, an implementation that joined on key_id +
+# public_key alone (ignoring algorithm) would treat this as a match. This
+# fixture pins that it no longer does.
+keys:
+  - key_id: conformance-key-1
+    algorithm: RSA-PSS
+    public_key: "MCowBQYDK2VwAyEA1owoXph9a83snWq/yEKQu8tM8WkD9tgy6qVzFUC1wOM="

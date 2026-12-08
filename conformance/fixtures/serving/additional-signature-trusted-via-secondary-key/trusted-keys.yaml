@@ -1,0 +1,7 @@
+# Deliberately allowlists ONLY the SECOND key (conformance-key-2-additional-real,
+# a throwaway key generated for this fixture and used nowhere else, signed
+# over this fixture's own knowledge.yaml bytes), not the top-level signing key
+# (conformance-key-1, from fixtures/serving/clean-signed/trusted-keys.yaml).
+keys:
+  - key_id: conformance-key-2-additional-real
+    public_key: "MCowBQYDK2VwAyEAd6/Ldm4ib3NkcbKbjPVZZYepE+vGmYwAa0CkunNWK/E="

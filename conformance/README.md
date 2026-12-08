@@ -367,6 +367,101 @@ per-language work for PRs A3–A5, not this one.
 Two fixtures from the PQC design review's planned list are deliberately **not**
 included here; see "What this PR does not do" below.
 
+### New fixture categories, 2026-12-08 (PR A6 — "parity lock", the final Track A
+fixtures PR)
+
+PRs A3–A5 ported RFC-0032's strict envelope, algorithm registry, allowlist binding
+and `additional_signatures` into the TypeScript bridge, the Python bridge and the Java
+bridge respectively (the CLI, `cli/src/render.ts`, already shared `shared/src/
+signature.ts` with the TypeScript bridge from PR A3 on). This PR adds no new
+production logic to any of the four; it adds eleven fixtures that lock that ported
+behaviour down across all four gated runners at once, closing the three gaps PR A2
+explicitly deferred to "per-language work" or to this PR by name:
+
+- **`malformed-envelope-*` (seven fixtures)** — serving-level confirmations of
+  RFC-0032 §3.3's strict-parsing rules, one representative fixture per rule family
+  (duplicate JSON member, a bare JSON `null` value, a leading byte-order mark, an
+  embedded newline in base64, the URL-safe base64 alphabet, YAML-only syntax, an
+  absent `key_id`). Each reuses `fixtures/serving/clean-signed/knowledge.yaml`
+  unchanged, with `knowledge.yaml.sig` replaced by the exact, already-verified byte
+  content of the matching vector in `conformance/vectors/envelope/strict-parsing.json`
+  (decoded from that vector's `sig_file_base64`, not retyped) — these are the
+  serving-level counterpart PR A2's own text named as still missing: "No
+  implementation's unit tests consume this file yet; wiring it up is per-language work
+  for PRs A3–A5" covered the *function-level* vectors reaching each language's own
+  parser unit tests; it never covered these bytes reaching a real bridge's *startup*
+  path through disk, which these fixtures exercise. Expected outcome for all seven:
+  `server_startup: "refused"`.
+- **`allowlist-algorithm-mismatch`** — RFC-0032 §5.3's allowlist-binding rule
+  (`key_id` + `algorithm` + `public_key` as one join, not `key_id` [+`public_key`]
+  alone): an allowlist entry with the signature's real `key_id` and `public_key` but
+  a different `algorithm`. This is exactly the fixture PR A2 named and explicitly
+  deferred: "No `allowlist-algorithm-mismatch` fixture ... testing it meaningfully
+  needs the `signature_tier` field to actually be read by a runner ... it is left for
+  A6." See "The `signature_tier` field" below for how that reading now happens.
+- **`additional-signature-*` (three fixtures)** — serving-level integration coverage
+  for §6 beyond the function-level shape vectors: a genuine second EdDSA signature
+  (freshly generated for this PR; see that fixture's own `_note` for why the existing
+  `conformance-key-2-additional` vector key could *not* be reused directly — its
+  signature is only ever over a fixed placeholder message, by the function-level
+  vector's own design, and genuinely fails cryptographic verification against a real
+  manifest) that determines the trust tier when the top-level key has no allowlist
+  standing (§5.4); a well-formed additional entry naming an unregistered algorithm,
+  proving §5.1/§6.3's "unsupported, not fatal, never silently dropped" branch is
+  actually reachable on the real startup path, not only in the unit-level dispatch
+  vectors; and a malformed additional entry that poisons an otherwise-perfectly-valid
+  top-level signature's whole envelope (§3.3 rule 8 / §6.2 rule 4), proving an
+  implementation can't quietly skip a damaged non-top candidate and serve on the
+  strength of the top level alone.
+
+Every one of these eleven fixtures was run, before being committed, against all four
+gated runners exactly as RFC-0032 left them after PRs A2–A5 (TypeScript bridge:
+`npm test` in `bridge/typescript/`, both the real-entry-point
+`serving-conformance.test.ts` and the standalone
+`conformance/runners/typescript/serving_conformance_runner.ts`; CLI: `npm test` in
+`cli/`, plus the standalone `conformance/runners/cli/serving_conformance_runner.ts`;
+Python: `pytest bridge/python/tests/`, plus the standalone
+`conformance/runners/python/serving_conformance_runner.py`; Java: `mvn test
+-Dtest=ServingConformanceTest`) — 23/23 scenarios green on every one. No fixture here
+was dropped or weakened to make that true; the one real divergence this process found
+(the placeholder-message key above) was fixed by generating a correct fixture, not by
+deleting the test.
+
+### The `signature_tier` field
+
+`expected.json` gained one more optional field this PR actually wires a runner to
+read, beyond the `signature_tier`/`requires`/`if_unsupported` fields PR A2 added to
+the schema only:
+
+```json
+{ "server_startup": "ok", "signature_tier": "trusted", "reads": { "...": "served" } }
+```
+
+`signature_tier` is `"trusted" | "known" | "unsigned"`. It exists because
+`server_startup`/`reads` cannot observe RFC-0032 §5.3 allowlist standing at all: a
+bridge's `NEVER_LOAD_KINDS` and `content_hash` gates apply identically at every tier
+(RFC-0018 §4.3a, RFC-0019 §3.3), so a verified-but-not-allowlisted signature
+(`"known"`) and a verified-and-allowlisted one (`"trusted"`) start the server and
+serve every unit exactly the same way. Checked only when present (every fixture from
+before this PR, and most added by it, omit it and are unaffected):
+
+- **TypeScript bridge, Python bridge, Java bridge** — each exposes tier directly
+  (`verifyManifestSignature(...).tier` / `verify_manifest_signature(...).tier` /
+  `KcpIntegrity.verifyManifestSignature(...).tier()`), called once more, purely for
+  this assertion, alongside the real `createKcpServer`/`create_server`/
+  `KcpServer.buildResources` entry point that already drives `server_startup`/`reads`
+  — not a parallel verification path, since none of these three bridges implement
+  origin pinning or scopes (RFC-0032 §5.1), so tier is never capped by anything else.
+- **CLI (`kcp render`)** — has no uncapped `"trusted"` to read at
+  `origin: "unknown"` (what every serving fixture uses): RFC-0019 §4.2/C13's
+  origin-evidence cap always holds a would-be-`"trusted"` result down to `"known"`
+  there, for reasons unrelated to RFC-0032. The uncapped signal is the rendered
+  `trust.signature.status` field (RFC-0032 §8): `"valid"` (verified, has standing) is
+  read as `"trusted"`, `"unknown-key"` (verified, no standing) as `"known"`, `"absent"`
+  as `"unsigned"`. This mapping is implemented identically in
+  `conformance/runners/cli/serving_conformance_runner.ts` and
+  `cli/src/serving-conformance.test.ts`.
+
 ## Signature algorithm registry and vectors (RFC-0032)
 
 Added 2026-12-08, PR A2 ("conformance scaffolding") of the PQC design review's Track

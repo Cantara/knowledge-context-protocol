@@ -31,10 +31,19 @@ import { describe, expect, it } from "vitest";
 
 import { createKcpServer } from "../src/server.js";
 import { readUnitContent } from "../src/content.js";
+import { verifyManifestSignature } from "../src/integrity.js";
 
 interface ExpectedServing {
   server_startup: "ok" | "refused";
   reads: Record<string, "served" | "refused">;
+  /** RFC-0032 PR A6: optional, checked below via verifyManifestSignature()
+   *  directly — createKcpServer()/readUnitContent() (the real entry points
+   *  server_startup/reads above drive) don't expose trust tier at all, by
+   *  design: a bridge's NEVER_LOAD_KINDS/content_hash gates apply at every
+   *  tier (RFC-0018 §4.3a, RFC-0019 §3.3), so "trusted" vs "known" never
+   *  changes server_startup or reads here. See conformance/README.md's
+   *  "signature_tier" section. */
+  signature_tier?: "trusted" | "known" | "unsigned";
 }
 
 const FIXTURES_ROOT = resolve(import.meta.dirname, "..", "..", "..", "conformance", "fixtures", "serving");
@@ -73,6 +82,11 @@ describe("kcp-mcp (TypeScript bridge) — serving conformance (shared fixtures)"
         startupError = e instanceof Error ? e.message : String(e);
       }
       expect(startup, startupError).toBe(expected.server_startup);
+
+      if (expected.signature_tier !== undefined) {
+        const sigStatus = verifyManifestSignature(manifestPath, keysPath);
+        expect(sigStatus.tier, "signature_tier").toBe(expected.signature_tier);
+      }
 
       if (startup !== "ok" || expected.server_startup !== "ok") return;
 
