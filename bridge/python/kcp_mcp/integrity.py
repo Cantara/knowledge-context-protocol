@@ -161,6 +161,23 @@ def _is_canonical_base64(value: object) -> bool:
     return base64.b64encode(decoded) == raw
 
 
+def _has_signature_value_shape(obj: dict) -> bool:
+    """The value-level half of RFC-0032 §3.3 rules 6-7: key_id is non-empty
+    and public_key/signature are canonical base64. Assumes the caller has
+    already confirmed key_id/public_key/signature are present and are
+    strings — shared between the top-level envelope (_strict_parse_envelope)
+    and each additional_signatures element (§6.2 rules 3-5), since both
+    require exactly these two value checks once member presence/type is
+    confirmed; keeping it in one place means a future change to either
+    rule (e.g. tightening the base64 check) can't be applied to only one
+    of the two call sites."""
+    return (
+        obj["key_id"] != ""
+        and _is_canonical_base64(obj["public_key"])
+        and _is_canonical_base64(obj["signature"])
+    )
+
+
 def _check_additional_signature_shape(entry: object) -> bool:
     """RFC-0032 §6.2 rules 3-5 for one additional_signatures element: a JSON
     object with exactly the four base members (all strings, no nesting —
@@ -175,9 +192,7 @@ def _check_additional_signature_shape(entry: object) -> bool:
     for member in _SIGNATURE_MEMBERS:
         if not isinstance(entry[member], str):
             return False
-    if entry["key_id"] == "":
-        return False
-    return _is_canonical_base64(entry["public_key"]) and _is_canonical_base64(entry["signature"])
+    return _has_signature_value_shape(entry)
 
 
 def _strict_parse_envelope(raw: bytes) -> dict:
@@ -229,31 +244,37 @@ def _strict_parse_envelope(raw: bytes) -> dict:
     for member in ("key_id", "algorithm", "public_key", "signature"):
         if not isinstance(value.get(member), str):
             raise EnvelopeError(f"{member} is absent or not a string")
-    if value["key_id"] == "":
-        raise EnvelopeError("key_id is the empty string")
 
-    # Rule 7: public_key and signature are canonical base64.
-    if not _is_canonical_base64(value["public_key"]):
-        raise EnvelopeError("public_key is not canonical base64")
-    if not _is_canonical_base64(value["signature"]):
-        raise EnvelopeError("signature is not canonical base64")
+    # Rule 7 (and rule 6's non-empty key_id): shared with the
+    # additional_signatures element check below, _has_signature_value_shape.
+    if not _has_signature_value_shape(value):
+        raise EnvelopeError("key_id is empty, or public_key/signature is not canonical base64")
 
     # Rule 8 / §6.2: additional_signatures, if present, must have the shape
     # §6.2 requires in full; any violation makes the WHOLE envelope
     # malformed, not just the container.
     if "additional_signatures" in value:
         entries = value["additional_signatures"]
-        if value["algorithm"] != "EdDSA":
-            raise EnvelopeError(
-                "additional_signatures is only permitted under a top-level EdDSA envelope (§6.2 rule 1)"
-            )
         if not isinstance(entries, list) or len(entries) > _ADDITIONAL_SIGNATURES_MAX:
             raise EnvelopeError(
                 f"additional_signatures must be an array of at most {_ADDITIONAL_SIGNATURES_MAX} elements (§6.2 rule 2)"
             )
-        for entry in entries:
-            if not _check_additional_signature_shape(entry):
-                raise EnvelopeError("additional_signatures element has an invalid shape (§6.2 rules 3-5)")
+        # §6.2: "An empty array is permitted and is the same as an absent
+        # member." Rule 1 (top-level-EdDSA-only) and the per-element shape
+        # checks (rules 3-5) are both about the *content* of the container,
+        # so neither applies when it has no content -- checking `entries`
+        # first (rather than the top-level algorithm first) is what makes an
+        # empty array under a non-EdDSA top level parse the same as that
+        # member being absent entirely, instead of being misclassified as
+        # malformed on rule 1 before emptiness is even considered.
+        if entries:
+            if value["algorithm"] != "EdDSA":
+                raise EnvelopeError(
+                    "additional_signatures is only permitted under a top-level EdDSA envelope (§6.2 rule 1)"
+                )
+            for entry in entries:
+                if not _check_additional_signature_shape(entry):
+                    raise EnvelopeError("additional_signatures element has an invalid shape (§6.2 rules 3-5)")
 
     return value
 
@@ -276,7 +297,14 @@ def _verify_candidate(row: dict, candidate: dict, manifest_bytes: bytes) -> bool
         return False
     if len(public_key) != row["public_key_len"] or len(signature) != row["signature_len"]:
         return False
-    verify = _CONSTRUCTIONS[row["construction"]]
+    verify = _CONSTRUCTIONS.get(row["construction"])
+    if verify is None:
+        # Registered (it's a REGISTRY row) but not wired to a construction in
+        # this runtime -- the same "known algorithm, not implemented here"
+        # case REGISTRY.get(algorithm) is None handles one branch up (§4.5 /
+        # §5.2). A future RFC that adds a row without adding its
+        # _CONSTRUCTIONS entry must fail closed here, never raise KeyError.
+        return False
     try:
         return bool(verify(public_key, manifest_bytes, signature))
     except Exception:

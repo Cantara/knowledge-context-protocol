@@ -16,6 +16,7 @@ from kcp.model import ContentHash, KnowledgeUnit
 from kcp_mcp.integrity import (
     REGISTRY,
     EnvelopeError,
+    _CONSTRUCTIONS,
     _has_allowlist_standing,
     _REGISTRY_IMPLEMENTATION_ONLY_FIELDS,
     _strict_parse_envelope,
@@ -327,6 +328,26 @@ class TestStrictEnvelopeParsing:
     def test_vectors_file_was_found(self):
         assert _ENVELOPE_VECTORS, f"no envelope vectors found at {_ENVELOPE_VECTORS_FILE}"
 
+    def test_empty_additional_signatures_array_is_absent_even_under_non_eddsa_top_level(self):
+        # Conformance-review nit (2026-12-08): §6.2 says "An empty array is
+        # permitted and is the same as an absent member" -- unconditionally,
+        # not only under a top-level EdDSA envelope. Rule 1 (additional_
+        # signatures only permitted under top-level EdDSA) is a rule about
+        # the container's *content*, so it must not fire on an empty
+        # container. No vector in strict-parsing.json exercises this exact
+        # combination (its only non-EdDSA-top + additional_signatures vector
+        # uses a non-empty array), so this is a Python-local regression test
+        # rather than a change to the shared vectors file, which other
+        # bridges' suites also run against.
+        envelope = {
+            "key_id": "k1",
+            "algorithm": "FOOBAR",  # not EdDSA, and not a registered algorithm either
+            "public_key": base64.b64encode(b"\x00" * 44).decode("ascii"),
+            "signature": base64.b64encode(b"\x00" * 64).decode("ascii"),
+            "additional_signatures": [],
+        }
+        _strict_parse_envelope(json.dumps(envelope).encode("utf-8"))  # must not raise
+
 
 class TestAlgorithmRegistryTable:
     """RFC-0032 §4.5: 'Each implementation has a test that compares its
@@ -350,6 +371,21 @@ class TestAlgorithmRegistryTable:
                 if field not in _REGISTRY_IMPLEMENTATION_ONLY_FIELDS
             }
             assert implemented_row == shared_row, f"{name!r} row diverges from {_REGISTRY_FILE}"
+
+    def test_every_row_has_an_implemented_construction(self):
+        # §4.5 / §5.2: an algorithm whose row is registered but whose
+        # construction has no entry in _CONSTRUCTIONS must still fail
+        # closed (_verify_candidate.get(...) is None -> False), never raise
+        # KeyError. This test pins the *registry* side of that contract: it
+        # fails the moment a row is added here without a matching
+        # _CONSTRUCTIONS entry, which is exactly the one-line omission a
+        # future Track B PR could otherwise make silently.
+        for name, row in REGISTRY.items():
+            assert row["construction"] in _CONSTRUCTIONS, (
+                f"{name!r} declares construction {row['construction']!r} with no entry in "
+                "_CONSTRUCTIONS -- _verify_candidate would fail closed at verify time, but "
+                "this gap should be caught here instead of waiting for a signature to arrive"
+            )
 
 
 class TestRegistryDispatch:
@@ -379,6 +415,19 @@ class TestRegistryDispatch:
     def test_refused_on_length_under_mutated_test_table(self, vector):
         mutated = dict(vector["test_only_registry_row"])
         mutated["signature_len"] = 63
+        row = self._row_with_prefix_bytes(mutated)
+        message = base64.b64decode(vector["message_b64"])
+        assert _verify_candidate(row, vector["candidate"], message) is False
+
+    def test_fails_closed_on_registered_construction_with_no_dispatch_entry(self, vector):
+        # Security-review finding (2026-12-08): a REGISTRY row naming a
+        # construction absent from _CONSTRUCTIONS must fail closed, not
+        # raise KeyError -- the exact "registered but not implemented in
+        # this runtime" case RFC-0032 §4.5/§5.2 anticipates for a future
+        # Track B row. Mutates the test-only row's construction name to one
+        # that is guaranteed not to be in the real dispatch table.
+        mutated = dict(vector["test_only_registry_row"])
+        mutated["construction"] = "not-a-real-construction"
         row = self._row_with_prefix_bytes(mutated)
         message = base64.b64decode(vector["message_b64"])
         assert _verify_candidate(row, vector["candidate"], message) is False
