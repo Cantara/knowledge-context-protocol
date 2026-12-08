@@ -170,7 +170,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 8c7405dabcbfdbd0461d1539d392fd0eb629dbfeebd4237868500e4cf9040cd8
+      value: 8f7c2a4f2eeb55d8643406079771cb879cea403f83f8e76f87842ebf568690b4
 
   - id: rfc-0005
     path: RFC-0005-Payment-and-Rate-Limits.md
@@ -355,7 +355,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 50fa6aa8b6060c2f3467ab4e40ecf62249396594d68fff49d2df251f4a3300dd
+      value: f1e01599232dc0881c9b94c3c1f774570b461682fa4609eda29d291d8ba5aef8
 
   - id: rfc-0017
     path: RFC-0017-Observability-Hooks.md
@@ -537,7 +537,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 8090f8e9d1c1b1d849550a6a187ea1327cd633afb1c04ad563ca299ef66fa4a4
+      value: 6018859127fa0ac00f55474a42cc945af57477b7bffeff753ea0b49c75130095
 
   - id: rfc-0020
     path: RFC-0020-Temporal-Composition.md
@@ -606,7 +606,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 2ee51565cd8df5fc7d8c748375390b868da89f1f5a32cfd67e164bde93e74d5f
+      value: a2eb2436030015ecfb679bb6b0c360fe513490a6ec04274e1ffceb9fe2eed5cc
 
   - id: readme
     path: README.md
@@ -1007,7 +1007,8 @@ units:
   - id: skill-kcp-adopt
     path: skills/kcp-adopt/SKILL.md
     kind: skill
-    intent: "How does an agent add a knowledge.yaml to a codebase or docs set so agents navigate by intent instead of exploring blindly?"
+    intent: "How does an agent add a knowledge.yaml to a codebase or docs set so
+      agents navigate by intent instead of exploring blindly?"
     scope: global
     audience: [ agent ]
     validated: "2026-07-30"
@@ -1026,7 +1027,9 @@ units:
   - id: skill-kcp-author
     path: skills/kcp-author/SKILL.md
     kind: skill
-    intent: "How does an agent write or improve manifest units — intents, triggers, relationships, audience, not_for, temporal validity — and validate the result?"
+    intent: "How does an agent write or improve manifest units — intents, triggers,
+      relationships, audience, not_for, temporal validity — and validate the
+      result?"
     scope: global
     audience: [ agent ]
     validated: "2026-07-30"
@@ -1045,7 +1048,8 @@ units:
   - id: skill-kcp-navigate
     path: skills/kcp-navigate/SKILL.md
     kind: skill
-    intent: "How does an agent use an existing knowledge.yaml to load only what a task needs, instead of exploring a repository blind?"
+    intent: "How does an agent use an existing knowledge.yaml to load only what a
+      task needs, instead of exploring a repository blind?"
     scope: global
     audience: [ agent ]
     validated: "2026-07-30"
@@ -1064,7 +1068,9 @@ units:
   - id: skill-kcp-render
     path: skills/kcp-render/SKILL.md
     kind: skill
-    intent: "How does an agent safely ingest a third-party or untrusted knowledge.yaml, running the trusted render pipeline before any of its content reaches the model?"
+    intent: "How does an agent safely ingest a third-party or untrusted
+      knowledge.yaml, running the trusted render pipeline before any of its
+      content reaches the model?"
     scope: global
     audience: [ agent ]
     validated: "2026-07-30"
