@@ -9,7 +9,7 @@ indexing: open
 units:
   - id: hashed-doc
     path: doc.md
-    intent: "PQC design review gate G3 case: the .sig file dishonestly declares algorithm: EdDSA (same attacker-controlled-field shape as wrong-algorithm-signature), but the key bytes carry an SPKI algorithm OID (1.2.3.4.5.6.7) that no crypto library in use here maps to any key type at all -- not merely 'not Ed25519', as wrong-algorithm-signature exercises with a real P-256 key, but completely unrecognized. A conformant implementation must refuse this manifest at startup exactly like wrong-algorithm-signature, not crash: on cryptography < 47 the underlying parser raises ValueError for this input, on >= 47 it raises UnsupportedAlgorithm instead, and both must be caught and mapped to the same failed-tier outcome."
+    intent: "PQC design review gate G3 case: the .sig file dishonestly declares algorithm: EdDSA (same attacker-controlled-field shape as wrong-algorithm-signature), but the key bytes carry an SPKI algorithm OID (1.2.3.4.5.6.7) that no crypto library in use here maps to any key type at all -- not merely 'not Ed25519', as wrong-algorithm-signature exercises with a real P-256 key, but completely unrecognized. A conformant implementation must refuse this manifest at startup exactly like wrong-algorithm-signature, by returning a clean failed-tier result rather than letting the key-parsing exception escape: on cryptography < 47 the underlying parser raises ValueError for this input, on >= 47 it raises UnsupportedAlgorithm instead, and both must be caught and mapped to the same failed-tier outcome."
     scope: global
     audience: [human, agent]
     triggers: [unknown-key-oid]
