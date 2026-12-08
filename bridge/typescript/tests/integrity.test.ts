@@ -306,6 +306,46 @@ describe("verifyManifestSignature", () => {
   });
 });
 
+describe("shared/src/signature.ts — RFC-0032 §6.2 empty additional_signatures", () => {
+  it("treats an empty additional_signatures array as absent, even under a non-EdDSA top-level algorithm", () => {
+    // RFC-0032 §6.2, final sentence: "An empty array is permitted and is the
+    // same as an absent member." That must hold before rule 1 (top-level
+    // algorithm must be EdDSA) is even evaluated: an envelope with a
+    // non-EdDSA top-level algorithm and additional_signatures: [] is
+    // well-formed (ok: true) here, not malformed — the unregistered
+    // algorithm is a verifyEnvelope-time `failed`, not a parseEnvelope-time
+    // `malformed`.
+    const envelope = {
+      key_id: "k",
+      algorithm: "FOOBAR",
+      public_key: "AAAA",
+      signature: "AAAA",
+      additional_signatures: [],
+    };
+    const result = parseEnvelope(Buffer.from(JSON.stringify(envelope)));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.envelope.additionalSignatures).toEqual([]);
+    }
+  });
+
+  it("still applies rule 1 when additional_signatures is a non-empty array under a non-EdDSA top-level algorithm", () => {
+    // Contrast case: a non-empty additional_signatures container is not
+    // "the same as absent" — rule 1 still applies, and this is malformed.
+    const envelope = {
+      key_id: "k",
+      algorithm: "FOOBAR",
+      public_key: "AAAA",
+      signature: "AAAA",
+      additional_signatures: [
+        { key_id: "k2", algorithm: "EdDSA", public_key: "AAAA", signature: "AAAA" },
+      ],
+    };
+    const result = parseEnvelope(Buffer.from(JSON.stringify(envelope)));
+    expect(result.ok).toBe(false);
+  });
+});
+
 describe("shared/src/signature.ts — RFC-0032 registry and envelope primitives", () => {
   it("matches the shared registry file row for row (RFC-0032 §4.5, §10 'Registry test')", () => {
     const fileRegistry = JSON.parse(
