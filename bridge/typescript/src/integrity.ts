@@ -12,12 +12,18 @@
 // domains, corroboration, composition includes), which stays CLI-only.
 
 import { existsSync, readFileSync } from "node:fs";
-import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import yaml from "js-yaml";
 import { computeContentDigest, HASH_ALGORITHMS } from "./validator.js";
 import type { KnowledgeUnit } from "./model.js";
+import {
+  allowlistKeyMatch,
+  determineCandidate,
+  verifyEnvelope,
+  type AllowlistEntryLike,
+  type UnsupportedCandidateInfo,
+} from "./signature.js";
 
 export { computeContentDigest, HASH_ALGORITHMS };
 
@@ -27,24 +33,26 @@ export const DEFAULT_KEYS_PATH = join(homedir(), ".kcp", "trusted-keys.yaml");
  *  No manifest field overrides this — mirrors render.ts's NEVER_LOAD_KINDS exactly. */
 export const NEVER_LOAD_KINDS = ["service", "executable", "skill"];
 
-interface AllowlistKey {
-  key_id?: string;
-  public_key?: string;
-}
+type AllowlistKey = AllowlistEntryLike;
 
 interface Allowlist {
   keys?: AllowlistKey[];
 }
 
-interface DetachedSignature {
-  key_id?: string;
-  algorithm?: string;
-  public_key?: string;
-  signature?: string;
-}
-
 export type ManifestTrustStatus =
-  | { tier: "trusted" | "known"; keyId?: string }
+  | {
+      tier: "trusted" | "known";
+      keyId?: string;
+      /** The determining candidate's algorithm (RFC-0032 §5.4) — always
+       *  "EdDSA" in Track A, but never hardcoded (RFC-0032 §8). */
+      algorithm?: string;
+      /** Additional-signature candidates whose algorithm this runtime
+       *  doesn't implement, recorded rather than silently dropped
+       *  (RFC-0032 §6.3). Always empty in Track A once an envelope parses,
+       *  since EdDSA is the only algorithm any candidate can validly name
+       *  without being malformed at the top level. */
+      unsupportedAdditional?: UnsupportedCandidateInfo[];
+    }
   | { tier: "unsigned" }
   | { tier: "failed"; reason: string };
 
@@ -55,35 +63,15 @@ function loadAllowlist(keysPath: string): Allowlist {
   return doc as Allowlist;
 }
 
-function verifyDetachedSig(manifestBytes: Buffer, sig: DetachedSignature): boolean {
-  try {
-    if (!sig.public_key || !sig.signature) return false;
-    const pub = createPublicKey({
-      key: Buffer.from(sig.public_key, "base64"),
-      format: "der",
-      type: "spki",
-    });
-    // Defense in depth, mirroring the Python bridge's isinstance(Ed25519PublicKey)
-    // check: a signature's declared `algorithm` field is attacker-controlled input,
-    // so checking it alone (see verifyManifestSignature) isn't enough — someone could
-    // claim "EdDSA" while supplying a P-256 or RSA key. crypto.verify(null, ...)
-    // auto-detects the algorithm from whatever key type the SPKI bytes actually are,
-    // so without this check a non-Ed25519 key verifies cleanly regardless of what
-    // sig.algorithm says.
-    if (pub.asymmetricKeyType !== "ed25519") return false;
-    return cryptoVerify(null, manifestBytes, pub, Buffer.from(sig.signature, "base64"));
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Verify a manifest's detached `<manifest>.sig` against a trusted-keys
- * allowlist (RFC-0018 §4.2 EdDSA profile). Fails closed: a `.sig` file
- * present but invalid or unparseable is `failed`, never silently ignored.
- * An absent `.sig` is `unsigned`, not an error — matches render.ts's
- * no-pinning-info default (origin pinning, which can promote an absent
- * signature to `failed`, is CLI-only and not replicated here).
+ * allowlist (RFC-0018 §4.2 / RFC-0032's revised envelope and registry).
+ * Fails closed: a `.sig` file present but invalid, malformed or
+ * unparseable is `failed`, never silently ignored and never an unhandled
+ * error (RFC-0032 §3.3). An absent `.sig` is `unsigned`, not an error —
+ * matches render.ts's no-pinning-info default (origin pinning, which can
+ * promote an absent signature to `failed`, is CLI-only and not replicated
+ * here).
  */
 export function verifyManifestSignature(
   manifestPath: string,
@@ -92,35 +80,23 @@ export function verifyManifestSignature(
   const sigPath = `${manifestPath}.sig`;
   if (!existsSync(sigPath)) return { tier: "unsigned" };
 
-  let sig: DetachedSignature;
-  try {
-    sig = JSON.parse(readFileSync(sigPath, "utf8")) as DetachedSignature;
-  } catch {
-    return { tier: "failed", reason: "unparseable signature file" };
-  }
-
-  // RFC-0018 §4.2: EdDSA (Ed25519) is the only mandatory-to-implement algorithm.
-  // verifyDetachedSig() below never inspects sig.algorithm — crypto.verify(null, ...)
-  // auto-detects the algorithm from whatever key type the SPKI bytes happen to be,
-  // so an unchecked P-256 or RSA signature verifies cleanly. Both sibling bridges
-  // (Java's KcpIntegrity, Python's integrity.py) already reject on this before doing
-  // any cryptographic work; this bridge didn't, until now.
-  if (sig.algorithm !== "EdDSA") {
-    return { tier: "failed", reason: "malformed signature file" };
-  }
-
+  const sigRaw = readFileSync(sigPath);
   const manifestBytes = readFileSync(manifestPath);
-  if (!verifyDetachedSig(manifestBytes, sig)) {
-    return { tier: "failed", reason: "signature verification failed" };
+  const verification = verifyEnvelope(manifestBytes, sigRaw);
+
+  if (verification.outcome === "malformed" || verification.outcome === "failed") {
+    return { tier: "failed", reason: verification.reason };
   }
 
+  const { candidates, unsupported } = verification;
   const allowlist = loadAllowlist(keysPath);
-  const entry = (allowlist.keys ?? []).find(
-    (k) => k.key_id === sig.key_id && k.public_key === sig.public_key
-  );
-  return entry
-    ? { tier: "trusted", keyId: sig.key_id }
-    : { tier: "known", keyId: sig.key_id };
+  const hasStanding = (c: (typeof candidates)[number]) =>
+    (allowlist.keys ?? []).some((k) => allowlistKeyMatch(k, c));
+  const determining = determineCandidate(candidates, hasStanding);
+
+  return hasStanding(determining)
+    ? { tier: "trusted", keyId: determining.key_id, algorithm: determining.algorithm, unsupportedAdditional: unsupported }
+    : { tier: "known", keyId: determining.key_id, algorithm: determining.algorithm, unsupportedAdditional: unsupported };
 }
 
 export type ContentVerification =

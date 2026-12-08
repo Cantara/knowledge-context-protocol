@@ -20,6 +20,9 @@ import {
   type RenderOptions,
 } from "./render.js";
 import { lintFreeText, LINT_RULES_VERSION } from "./lint.js";
+import { REGISTRY, parseEnvelope, verifyCandidate, type RegistryRow } from "./signature.js";
+
+const CONFORMANCE_DIR = join(import.meta.dirname, "../../conformance");
 
 const MINIMAL_MANIFEST = `kcp_version: "0.16"
 project: test-project
@@ -1337,5 +1340,199 @@ describe("imperative lint (imperative-lint-0.3)", () => {
 
   it("exports the versioned rule set id", () => {
     expect(LINT_RULES_VERSION).toBe("imperative-lint-0.3");
+  });
+});
+
+describe("RFC-0032: strict envelope, registry table, additional_signatures (render)", () => {
+  it("reports no algorithm at all for an unsigned manifest (§8 — previously hardcoded 'EdDSA')", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const { doc } = renderOk(manifestPath);
+    expect(doc.trust.signature.status).toBe("absent");
+    expect(doc.trust.signature.algorithm).toBeUndefined();
+  });
+
+  it("fails closed (not an uncaught exception) when the entire .sig file is JSON null", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    writeFileSync(manifestPath + ".sig", "null");
+    expect(() => renderManifest({ manifestPath, origin: "unknown" })).not.toThrow();
+    const result = renderManifest({ manifestPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.tier).toBe("failed");
+  });
+
+  it("fails closed when key_id is absent, resolving the Java-vs-TS/Python R9 asymmetry (RFC-0032 §3.3 rule 6)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const signature = sign(null, readFileSync(manifestPath), privateKey).toString("base64");
+    const publicKeyB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(manifestPath + ".sig", JSON.stringify({ algorithm: "EdDSA", public_key: publicKeyB64, signature }));
+
+    const result = renderManifest({ manifestPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.tier).toBe("failed");
+  });
+
+  it("rejects a syntactically fine but unregistered algorithm name (RFC-0032 §4/§5.2)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const signature = sign(null, readFileSync(manifestPath), privateKey).toString("base64");
+    const publicKeyB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(
+      manifestPath + ".sig",
+      JSON.stringify({ key_id: "k", algorithm: "FOOBAR", public_key: publicKeyB64, signature })
+    );
+
+    const result = renderManifest({ manifestPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.tier).toBe("failed");
+  });
+
+  it("requires algorithm, not just key_id and public_key, for allowlist standing (RFC-0032 §5.3 / T12)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const pub = signManifest(manifestPath, "cantara-org-2026");
+    const keysPath = writeAllowlist([
+      { key_id: "cantara-org-2026", algorithm: "NOT-A-REAL-ALGORITHM", public_key: pub },
+    ]);
+
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.tier).toBe("known"); // valid signature, but no allowlist standing
+    expect(doc.trust.signature.algorithm).toBe("EdDSA"); // the real, verified algorithm — not the entry's
+  });
+
+  it("accepts additional_signatures and reaches trusted via a second, independent key (RFC-0032 §6, §9.3 rotation)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const manifestBytes = readFileSync(manifestPath);
+    const top = generateKeyPairSync("ed25519");
+    const second = generateKeyPairSync("ed25519");
+    const topPub = top.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const secondPub = second.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(
+      manifestPath + ".sig",
+      JSON.stringify({
+        key_id: "old-key", algorithm: "EdDSA", public_key: topPub,
+        signature: sign(null, manifestBytes, top.privateKey).toString("base64"),
+        additional_signatures: [
+          {
+            key_id: "new-key", algorithm: "EdDSA", public_key: secondPub,
+            signature: sign(null, manifestBytes, second.privateKey).toString("base64"),
+          },
+        ],
+      })
+    );
+    const keysPath = writeAllowlist([{ key_id: "new-key", public_key: secondPub }]);
+
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.tier).toBe("trusted");
+    expect(doc.trust.signature.key_id).toBe("new-key");
+    expect(doc.trust.signature.algorithm).toBe("EdDSA");
+  });
+
+  it("fails closed on a malformed additional_signatures entry, even though the top signature is genuine (R17)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const pub = signManifest(manifestPath, "cantara-org-2026");
+    const raw = JSON.parse(readFileSync(manifestPath + ".sig", "utf8"));
+    raw.additional_signatures = [
+      { key_id: "broken", algorithm: "EdDSA", public_key: pub, signature: "bm90LWEtcmVhbC1zaWduYXR1cmU=" },
+    ];
+    writeFileSync(manifestPath + ".sig", JSON.stringify(raw));
+    const keysPath = writeAllowlist([{ key_id: "cantara-org-2026", public_key: pub }]);
+
+    const result = renderManifest({ manifestPath, keysPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.tier).toBe("failed");
+  });
+});
+
+describe("RFC-0022 composition: expected_signer binds algorithm too (RFC-0032 §5.4)", () => {
+  const BASE_INCLUDE = `project: platform
+version: 1.0.0
+units:
+  - id: submit-expense
+    path: expense.md
+    intent: "How do I submit an expense report?"
+    triggers: [expense, reimbursement]
+`;
+
+  it("is satisfied when the pinned key_id's candidate also matches the allowlist entry's algorithm", async () => {
+    writeFileSync(join(dir, "base.yaml"), BASE_INCLUDE);
+    const pub = signManifest(join(dir, "base.yaml"), "platform-key");
+    const doc = {
+      composition: {
+        includes: [{ source: "./base.yaml", as: "platform", integrity: { expected_signer: "platform-key" } }],
+      },
+    };
+    const allowlist = { keys: [{ key_id: "platform-key", public_key: pub }] };
+    const resolved = await resolveComposition(doc as any, dir, allowlist as any);
+    expect(resolved[0].verification).toBe("verified");
+  });
+
+  it("is NOT satisfied when the allowlist entry's algorithm doesn't match the candidate's (RFC-0032 §5.4, the 'fifth call site' gap)", async () => {
+    // Before RFC-0032, this call site never looked at `algorithm` at all —
+    // only key_id + public_key were joined against the allowlist. An entry
+    // for the right key under the wrong algorithm name must not satisfy the
+    // pin.
+    writeFileSync(join(dir, "base.yaml"), BASE_INCLUDE);
+    const pub = signManifest(join(dir, "base.yaml"), "platform-key");
+    const doc = {
+      composition: {
+        includes: [{ source: "./base.yaml", as: "platform", integrity: { expected_signer: "platform-key" } }],
+      },
+    };
+    const allowlist = { keys: [{ key_id: "platform-key", algorithm: "NOT-A-REAL-ALGORITHM", public_key: pub }] };
+    const resolved = await resolveComposition(doc as any, dir, allowlist as any);
+    expect(resolved[0].verification).toBe("failed");
+    expect(resolved[0].reason).toBe("expected_signer not satisfied");
+  });
+});
+
+describe("shared/src/signature.ts — RFC-0032 registry and envelope primitives (CLI side)", () => {
+  it("matches the shared registry file row for row (RFC-0032 §4.5, §10 'Registry test')", () => {
+    const fileRegistry = JSON.parse(
+      readFileSync(join(CONFORMANCE_DIR, "registry/signature-algorithms.json"), "utf8")
+    ) as RegistryRow[];
+    expect(REGISTRY).toEqual(fileRegistry);
+  });
+
+  it("replays conformance/vectors/envelope/strict-parsing.json (RFC-0032 §10 'Envelope vectors')", () => {
+    const vectors = JSON.parse(
+      readFileSync(join(CONFORMANCE_DIR, "vectors/envelope/strict-parsing.json"), "utf8")
+    ).vectors as Array<{ name: string; expect: "valid" | "malformed"; sig_file_base64: string }>;
+    expect(vectors.length).toBeGreaterThan(0);
+    for (const v of vectors) {
+      const result = parseEnvelope(Buffer.from(v.sig_file_base64, "base64"));
+      expect(result.ok, `vector '${v.name}': expected ${v.expect}`).toBe(v.expect === "valid");
+    }
+  });
+
+  it("replays conformance/vectors/signature/eddsa.json (RFC-0032 §10 'Envelope vectors' / §4.4)", () => {
+    const vectors = JSON.parse(
+      readFileSync(join(CONFORMANCE_DIR, "vectors/signature/eddsa.json"), "utf8")
+    ).vectors as Array<{
+      name: string; algorithm: string; message_b64: string; public_key: string; signature: string; expect: "valid" | "invalid";
+    }>;
+    expect(vectors.length).toBeGreaterThan(0);
+    for (const v of vectors) {
+      const message = Buffer.from(v.message_b64, "base64");
+      const result = verifyCandidate(
+        REGISTRY,
+        { key_id: v.name, algorithm: v.algorithm, public_key: v.public_key, signature: v.signature },
+        message
+      );
+      expect(result === "verified", `vector '${v.name}': expected ${v.expect}`).toBe(v.expect === "valid");
+    }
+  });
+
+  it("replays conformance/vectors/signature/dispatch-synthetic-row.json (RFC-0032 §10 'Dispatch test' / §4.6)", () => {
+    const data = JSON.parse(
+      readFileSync(join(CONFORMANCE_DIR, "vectors/signature/dispatch-synthetic-row.json"), "utf8")
+    );
+    const testRow = data.test_only_registry_row as RegistryRow;
+    const candidate = data.candidate;
+    const message = Buffer.from(data.message_b64, "base64");
+
+    expect(verifyCandidate([testRow], candidate, message)).toBe("verified");
+    expect(verifyCandidate(REGISTRY, candidate, message)).toBe("unsupported");
+    const mutatedRow: RegistryRow = { ...testRow, signature_len: 63 };
+    expect(verifyCandidate([mutatedRow], candidate, message)).toBe("failed");
   });
 });

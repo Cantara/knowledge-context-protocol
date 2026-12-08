@@ -22,12 +22,19 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import yaml from "js-yaml";
 import { lintFreeText, LINT_RULES_VERSION } from "./lint.js";
 import { computeContentDigest, HASH_ALGORITHMS } from "./validator.js";
+import {
+  allowlistKeyMatch,
+  determineCandidate,
+  verifyEnvelope,
+  type AllowlistEntryLike,
+  type VerifiedCandidateInfo,
+} from "./signature.js";
 
 export { computeContentDigest, HASH_ALGORITHMS };
 
@@ -198,9 +205,7 @@ export type RenderResult =
   | { ok: true; tier: RenderTier; origin: string; text: string; warnings: string[] }
   | { ok: false; tier: "failed"; origin: string; reason: string };
 
-interface AllowlistKey {
-  key_id?: string;
-  public_key?: string;
+interface AllowlistKey extends AllowlistEntryLike {
   scope?: { domains?: string[] };
 }
 
@@ -208,18 +213,15 @@ interface Allowlist {
   keys?: AllowlistKey[];
 }
 
-interface DetachedSignature {
-  key_id?: string;
-  algorithm?: string;
-  public_key?: string;
-  signature?: string;
-}
-
 interface TierDecision {
   tier: RenderTier | "failed";
   pinned: boolean;
   status: "valid" | "unknown-key" | "absent" | "invalid";
   keyId?: string;
+  /** The determining candidate's algorithm (RFC-0032 §5.4) — absent exactly
+   *  when status is "absent" (no signature at all). Never hardcoded
+   *  (RFC-0032 §8: render output must report the real verified algorithm). */
+  algorithm?: string;
   keySource?: string;
   reason?: string;
   /** RFC-0019 §4.2: trusted conditions met, escalation withheld. */
@@ -307,27 +309,16 @@ function originIsPinned(allowlist: Allowlist, origin: string): boolean {
   );
 }
 
-// --- Signature verification (§4.2 EdDSA profile) ---
+// --- Signature verification (RFC-0032: strict envelope + algorithm registry) ---
 
-function verifyDetachedSig(manifestBytes: Buffer, sig: DetachedSignature): boolean {
-  try {
-    if (!sig.public_key || !sig.signature) return false;
-    const pub = createPublicKey({
-      key: Buffer.from(sig.public_key, "base64"),
-      format: "der",
-      type: "spki",
-    });
-    // The declared algorithm field is attacker-controlled (checked separately in
-    // computeTier); crypto.verify(null, ...) auto-detects the algorithm from the
-    // key type, so the actual key must also be Ed25519 — RFC-0018 §4.2's only MTI.
-    if (pub.asymmetricKeyType !== "ed25519") return false;
-    return cryptoVerify(null, manifestBytes, pub, Buffer.from(sig.signature, "base64"));
-  } catch {
-    return false;
-  }
+/** True when an allowlist entry's scope covers `origin` (§9); no scope covers everything. */
+function entryInScope(entry: AllowlistKey, origin: string): boolean {
+  const domains = entry.scope?.domains;
+  return !domains || domains.some((d) => scopeCovers(d, origin));
 }
 
-// §4 + §4.1 tier computation, with the RFC-0019 §4.2 escalation rule.
+// §4 + §4.1 tier computation, with the RFC-0019 §4.2 escalation rule and the
+// RFC-0032 §5.1/§5.3/§5.4 envelope/registry/allowlist-binding procedure.
 function computeTier(
   manifestBytes: Buffer,
   sigPath: string,
@@ -346,49 +337,44 @@ function computeTier(
     }
     return { tier: "unsigned", pinned, status: "absent" };
   }
-  let sig: DetachedSignature;
-  try {
-    sig = JSON.parse(readFileSync(sigPath, "utf8")) as DetachedSignature;
-  } catch {
-    return { tier: "failed", pinned, status: "invalid", reason: "unparseable signature file" };
+
+  const sigRaw = readFileSync(sigPath);
+  const verification = verifyEnvelope(manifestBytes, sigRaw);
+  if (verification.outcome === "malformed" || verification.outcome === "failed") {
+    return { tier: "failed", pinned, status: "invalid", reason: verification.reason };
   }
-  if (sig.algorithm !== "EdDSA") {
+
+  const { candidates } = verification;
+  const entryFor = (c: VerifiedCandidateInfo): AllowlistKey | undefined =>
+    (allowlist.keys ?? []).find((k) => allowlistKeyMatch(k, c));
+  // §5.3: standing requires key_id + algorithm + public_key together AND
+  // (in the renderer only) scope coverage of this origin (§4.1, §9).
+  const hasStanding = (c: VerifiedCandidateInfo): boolean => {
+    const entry = entryFor(c);
+    return !!entry && entryInScope(entry, origin);
+  };
+  // §5.4: the first candidate (top first) with standing; the top-level
+  // candidate if none has standing.
+  const determining = determineCandidate(candidates, hasStanding);
+  const determiningEntry = entryFor(determining);
+
+  if (!hasStanding(determining)) {
+    // Valid signature(s), but the determining candidate has no allowlist
+    // standing — either no allowlist entry matches it at all (T4: gate,
+    // don't endorse), or a matching entry's scope doesn't cover this origin
+    // (§9). On a pinned origin, §4.1 requires a signature from a key scoped
+    // to that origin, so either case is the signature-replacement case and
+    // fails.
+    if (pinned) {
+      const reason = determiningEntry
+        ? "signing key out of scope for pinned origin (§4.1)"
+        : "valid signature from non-allowlisted key on pinned origin (§4.1)";
+      return { tier: "failed", pinned, status: "unknown-key", reason };
+    }
     return {
-      tier: "failed", pinned, status: "invalid",
-      reason: `unsupported signature algorithm '${sig.algorithm}'; RFC-0018 §4.2 mandates EdDSA`,
+      tier: "known", pinned, status: "unknown-key",
+      keyId: determining.key_id, algorithm: determining.algorithm,
     };
-  }
-  if (!verifyDetachedSig(manifestBytes, sig)) {
-    return { tier: "failed", pinned, status: "invalid", reason: "signature verification failed" };
-  }
-  const entry = (allowlist.keys ?? []).find(
-    (k) => k.key_id === sig.key_id && k.public_key === sig.public_key
-  );
-  if (!entry) {
-    // Valid signature, key not on allowlist. Normally `known` (T4: gate,
-    // don't endorse). But on a pinned origin, §4.1 requires a signature
-    // from a key scoped to that origin — a non-allowlisted key does not
-    // satisfy the pin, so this is the signature-replacement case and fails.
-    if (pinned) {
-      return {
-        tier: "failed", pinned, status: "unknown-key",
-        reason: "valid signature from non-allowlisted key on pinned origin (§4.1)",
-      };
-    }
-    return { tier: "known", pinned, status: "unknown-key", keyId: sig.key_id };
-  }
-  const domains = entry.scope?.domains;
-  if (domains && !domains.some((d) => scopeCovers(d, origin))) {
-    // Allowlisted key used outside its declared scope (§9): the key may
-    // not verify this origin, so it confers no allowlist standing here.
-    // On a pinned origin this is again a failed signing expectation (§4.1).
-    if (pinned) {
-      return {
-        tier: "failed", pinned, status: "unknown-key",
-        reason: "signing key out of scope for pinned origin (§4.1)",
-      };
-    }
-    return { tier: "known", pinned, status: "unknown-key", keyId: sig.key_id };
   }
   // RFC-0019 §4.2 (C13): all trusted conditions hold, but an in-scope
   // origin read from the checkout's own bytes is not evidence the
@@ -397,11 +383,15 @@ function computeTier(
   // escalation may not.
   if (evidence !== "asserted" && evidence !== "fetched" && !allowDerivedOrigin) {
     return {
-      tier: "known", pinned, status: "valid", keyId: sig.key_id,
+      tier: "known", pinned, status: "valid",
+      keyId: determining.key_id, algorithm: determining.algorithm,
       keySource: "allowlist", capped: "origin_evidence_derived",
     };
   }
-  return { tier: "trusted", pinned, status: "valid", keyId: sig.key_id, keySource: "allowlist" };
+  return {
+    tier: "trusted", pinned, status: "valid",
+    keyId: determining.key_id, algorithm: determining.algorithm, keySource: "allowlist",
+  };
 }
 
 // --- Render (sanitization §6, output contract §5) ---
@@ -911,7 +901,11 @@ export function renderManifest(options: RenderOptions): RenderResult {
       ...(servingCheck ? { serving_check: servingCheck } : {}),
       signature: {
         method: "jws",
-        algorithm: "EdDSA",
+        // RFC-0032 §8: the determining candidate's real algorithm, absent
+        // when status is "absent" (no signature at all) — never a hardcoded
+        // literal, which previously claimed "EdDSA" even for an unsigned
+        // manifest.
+        ...(trust.algorithm ? { algorithm: trust.algorithm } : {}),
         ...(trust.keyId ? { key_id: trust.keyId } : {}),
         ...(trust.keySource ? { key_source: trust.keySource } : {}),
         status: trust.status,
@@ -1037,21 +1031,33 @@ export async function resolveComposition(
       verification = observed === expected ? "verified" : "failed";
       if (verification === "failed") reason = "manifest_hash mismatch";
     } else if (signer) {
-      // fetch the source's detached .sig and verify it is from the pinned key
-      let sigText: string | null = null;
+      // Fetch the source's detached .sig and verify a candidate in it is from
+      // the pinned key — RFC-0032 §5.4: "satisfied when a verified candidate
+      // of the included source's envelope has key_id equal to
+      // expected_signer, and the allowlist entry with that key_id also
+      // equals the candidate in algorithm and public_key." Previously this
+      // call site parsed the .sig with bare JSON.parse and never looked at
+      // `algorithm` at all (RFC-0032 §1, the fifth call site) — protected
+      // only by verifyDetachedSig's key-type dispatch, and the allowlist
+      // join below checked key_id + public_key only, not algorithm.
+      let sigRaw: Buffer | null = null;
       try {
         if (isUrl) {
           const sres = await fetch(source + ".sig", { signal: AbortSignal.timeout(10_000), redirect: "follow" });
-          if (sres.ok) sigText = await sres.text();
+          if (sres.ok) sigRaw = Buffer.from(await sres.arrayBuffer());
         } else {
-          sigText = readFileSync(resolve(manifestDir, source) + ".sig", "utf8");
+          sigRaw = readFileSync(resolve(manifestDir, source) + ".sig");
         }
-      } catch { sigText = null; }
-      const sig = sigText ? (JSON.parse(sigText) as DetachedSignature) : null;
-      const ok = !!sig && sig.key_id === signer &&
-        verifyDetachedSig(Buffer.from(bytes, "utf8"), sig) &&
-        // the pinned key must also be on the consumer allowlist with matching bytes
-        (allowlist?.keys ?? []).some((k) => k.key_id === signer && k.public_key === sig.public_key);
+      } catch { sigRaw = null; }
+
+      let ok = false;
+      if (sigRaw) {
+        const verified = verifyEnvelope(Buffer.from(bytes, "utf8"), sigRaw);
+        if (verified.outcome === "verified") {
+          const candidate = verified.candidates.find((c) => c.key_id === signer);
+          ok = !!candidate && (allowlist?.keys ?? []).some((k) => allowlistKeyMatch(k, candidate));
+        }
+      }
       verification = ok ? "verified" : "failed";
       if (!ok) reason = "expected_signer not satisfied";
     }

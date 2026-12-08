@@ -262,6 +262,18 @@ export function createKcpServer(
   if (warnOnValidation && manifestTrust.tier === "unsigned") {
     process.stderr.write(`  [kcp-mcp] warning: manifest ${resolvedPath} is unsigned (RFC-0018)\n`);
   }
+  // RFC-0032 §6.3: an additional_signatures candidate whose algorithm this
+  // runtime doesn't implement is surfaced, never silently dropped. A bridge
+  // has no render output, so standard error is where it surfaces.
+  if (warnOnValidation && manifestTrust.tier !== "unsigned") {
+    for (const u of manifestTrust.unsupportedAdditional ?? []) {
+      process.stderr.write(
+        `  [kcp-mcp] warning: manifest ${resolvedPath} carries an additional signature ` +
+          `('${u.key_id}') in algorithm '${u.algorithm}', which this runtime does not implement ` +
+          `(RFC-0032 §6.3) — not verified, not counted toward trust\n`
+      );
+    }
+  }
 
   const manifest = parseFile(resolvedPath);
   // checkContentHashAgainstDisk: false — a stale content_hash is refused per-read
