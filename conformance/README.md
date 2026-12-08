@@ -5,9 +5,10 @@ consistent results across languages, at two different layers:
 
 - **Parsing/validation** (`fixtures/level1`, `level2`, `level3`, `edge-cases`, ...): do
   the three parsers agree on whether a given manifest is valid?
-- **Serving** (`fixtures/serving`): do the three MCP bridges agree on what they will
-  actually hand to a connected agent? This layer exists because the two questions are
-  NOT the same — see "Why a separate `serving/` layer" below.
+- **Serving** (`fixtures/serving`): do the three MCP bridges — and the standalone CLI,
+  a separate published artifact with its own independent verification logic — agree on
+  what they will actually hand to a connected agent? This layer exists because the two
+  questions are NOT the same — see "Why a separate `serving/` layer" below.
 
 ## Structure
 
@@ -27,6 +28,9 @@ conformance/
                  script for serving conformance
     typescript/ — TypeScript script using bridge parser + validator, and a second
                  script for serving conformance
+    cli/       — serving conformance only, for the standalone `kcp render` CLI
+                 (`@cantara.no/kcp`) — a separate published artifact from the
+                 typescript/ bridge above, with its own independent verification
 ```
 
 ## Fixture format
@@ -169,16 +173,21 @@ Each scenario is a directory under `fixtures/serving/<scenario-name>/` containin
 ### Running the tests
 
 Each bridge's own test command now runs this suite as part of its normal run (see
-the three bullets under "Status" above) — `npm test` (TypeScript), `mvn test`
-(Java), `pytest tests/` (Python, after `pip install -e bridge/python[test]`).
+the four bullets under "Status" below) — `npm test` (TypeScript, and separately
+`cli/`), `mvn test` (Java), `pytest tests/` (Python, after
+`pip install -e bridge/python[test]`).
 
-TypeScript and Python also expose their serving internals as importable functions,
-so each additionally has a standalone script, same shape as the parser/validator
-runners — useful for a quick manual check without the rest of that language's suite:
+TypeScript (both the bridge and the CLI) and Python also expose their serving
+internals as importable functions, so each additionally has a standalone script,
+same shape as the parser/validator runners — useful for a quick manual check
+without the rest of that language's suite:
 
 ```bash
-# TypeScript (after building bridge/typescript, see above)
+# TypeScript bridge (after building bridge/typescript, see above)
 npx tsx conformance/runners/typescript/serving_conformance_runner.ts conformance/fixtures/serving
+
+# Standalone CLI (after installing cli/'s dependencies, `npm ci` in cli/)
+npx tsx conformance/runners/cli/serving_conformance_runner.ts conformance/fixtures/serving
 
 # Python (after installing bridge/python's dependencies, including cryptography)
 python conformance/runners/python/serving_conformance_runner.py conformance/fixtures/serving
@@ -190,28 +199,41 @@ is no public entrypoint for a standalone runner to call; `ServingConformanceTest
 via `mvn test` above, or singled out with `mvn -q -Dtest=ServingConformanceTest test`)
 is Java's only way to run this suite.
 
-### Status as of 2026-12-03
+**The CLI's `reads` mapping is not the same comparison as the three bridges.** The CLI
+(`cli/src/render.ts`) doesn't serve raw bytes on request the way the bridges do — it
+emits a derived, trust-tiered document. Its `runner`/test file derive `served`/`refused`
+from `render()`'s `invocation`/`content_verified` per-unit output fields (the same two
+primitives — NEVER_LOAD_KINDS gating and content_hash verification — the bridges check),
+deliberately NOT from `load_eligible`, which additionally requires trust tier `trusted`
+(RFC-0018's *standing-context eligibility*, a stricter and different question from "would
+a read request be refused"). See the header comment in
+`conformance/runners/cli/serving_conformance_runner.ts` for the full rationale.
 
-| Bridge | Result |
+### Status as of 2026-12-08
+
+| Implementation | Result |
 |---|---|
-| TypeScript | 4/4 — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts` |
-| Java | 4/4 — same checks ported to `KcpIntegrity.java`, wired into `KcpServer.buildResources`/the resource-read handler |
-| Python | 4/4 — same checks ported to `kcp_mcp/integrity.py`, wired into `create_server`/`read_resource_content` |
+| TypeScript bridge | 4/4 — signature + content_hash + NEVER_LOAD_KINDS wired into `content.ts`/`server.ts` |
+| Java bridge | 4/4 — same checks ported to `KcpIntegrity.java`, wired into `KcpServer.buildResources`/the resource-read handler |
+| Python bridge | 4/4 — same checks ported to `kcp_mcp/integrity.py`, wired into `create_server`/`read_resource_content` |
+| CLI (`@cantara.no/kcp`) | 5/5 (`server_startup` + the four `reads`-mapped scenarios) — `render.ts`'s own independent signature check, added 2026-12-08 after it was found to have the exact wrong-algorithm-signature gap the TS bridge's v0.32.6 fix never touched (bridge and CLI are separate published artifacts, not wired to each other) |
 
-All three bridges are now at 4/4, and all three run this suite as part of their normal
-test command — not a separate opt-in report:
+All four implementations run this suite as part of their normal test command — not a
+separate opt-in report:
 
-- TypeScript: `integrity.test.ts` + `server.test.ts` (vitest, `npm test`)
+- TypeScript bridge: `integrity.test.ts` + `server.test.ts` (vitest, `npm test` in `bridge/typescript/`)
 - Java: `ServingConformanceTest` — picked up by Maven's default `**/*Test.java`
   discovery (`mvn test`)
 - Python: `test_integrity.py` + `test_serving_conformance.py` (pytest, `pytest tests/`)
+- CLI: `serving-conformance.test.ts` (vitest, `npm test` in `cli/`)
 
-None of these were wired into CI as a gate until each language's checks actually
+None of these were wired into CI as a gate until each implementation's checks actually
 existed — before that it would have blocked every PR on a pre-existing, out-of-scope
 gap (this is exactly what happened when `ServingConformanceTest` landed ahead of the
 Java port and failed CI on the Java gap it correctly found).
 
-The standalone `serving_conformance_runner.ts`/`.py` scripts and the Java test class
-all read the identical shared fixtures in `fixtures/serving/` — the scripts remain
-useful for a quick manual check or for a language that hasn't closed its gap yet, but
-the pytest/JUnit/vitest test files are now each bridge's actual regression gate.
+The standalone `serving_conformance_runner.ts`/`.py` scripts, the Java test class, and
+the CLI's test file all read the identical shared fixtures in `fixtures/serving/` — the
+scripts remain useful for a quick manual check or for an implementation that hasn't
+closed its gap yet, but the pytest/JUnit/vitest test files are now each implementation's
+actual regression gate.
