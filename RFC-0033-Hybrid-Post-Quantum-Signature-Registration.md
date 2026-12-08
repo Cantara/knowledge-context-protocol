@@ -1,6 +1,6 @@
 # RFC-0033: Hybrid Post-Quantum Signature Registration
 
-**Status:** Draft. Reviewed 2026-12-08 on two lenses: cryptographic soundness (sound) and scope/backward-compatibility (approve). Decision 1 (ML-DSA-65 vs. ML-DSA-44, §14) is held open pending the maintainer's confirmation; see ## Review Log. No implementation in this repository verifies or produces the algorithm this RFC registers; the registry file `conformance/registry/signature-algorithms.json` still has one row (§3.2).
+**Status:** Draft. Reviewed 2026-12-08 on two lenses: cryptographic soundness (sound) and scope/backward-compatibility (approve). Decision 1 (ML-DSA-65 vs. ML-DSA-44, §14) was confirmed as ML-DSA-65 by the maintainer on 2026-12-08, with the corrected (margin-only, not ecosystem-alignment) reasoning in view; see ## Review Log. No implementation in this repository verifies or produces the algorithm this RFC registers; the registry file `conformance/registry/signature-algorithms.json` still has one row (§3.2).
 **Author:** Thor Henning Hetland (eXOReaction AS)
 **Created:** 2026-12-08
 **Version target:** not fixed. Set at promotion (RFC-0032 and RFC-0031 show why a number chosen at draft time does not hold).
@@ -1097,6 +1097,14 @@ draft turned something up, that is recorded too.
     against one secondary source]**.
   - `draft-ietf-jose-pq-composite-sigs-07` pairs Ed25519 only with
     ML-DSA-44 (§3.4) **[verified]**.
+- **Confirmed by the maintainer, 2026-12-08, with the corrected reasoning
+  in view.** Told explicitly that ML-DSA-65 diverges from both OpenSSH's
+  and the JOSE draft's choice of ML-DSA-44, the maintainer kept ML-DSA-65
+  for the margin alone — not for ecosystem alignment, which this RFC no
+  longer claims. This is a deliberate, informed trade of interop
+  convenience (a future tool built against those other specs would need
+  its own ML-DSA-44 support to interoperate) for a full NIST security
+  category step. Not an open question.
 
   So this RFC's algorithm matches neither. The decision is recorded as
   taken and rests on margin. Ecosystem alignment is a cost of it, not a
@@ -1242,10 +1250,10 @@ entry to equal the candidate in `algorithm` (RFC-0032 §5.4), so an
 
 ## 17. Open Questions
 
-1. **ML-DSA-65 or ML-DSA-44.** Decision 1 stands on margin. Its stated
-   second reason was found to be the wrong way round: OpenSSH and the
-   JOSE draft both use ML-DSA-44 with Ed25519. Confirm 65, or change one
-   row.
+1. **RESOLVED 2026-12-08.** ML-DSA-65, confirmed by the maintainer with
+   the corrected reasoning in view (the ecosystem-alignment half of the
+   original justification does not hold; margin is the reason that
+   stands). No longer open.
 2. **Is the self-test enough as a capability check**, or should the
    TypeScript implementation also refuse by version below 24.8? The
    self-test is the rule here because the version was not what failed.
@@ -1555,23 +1563,21 @@ the same thing the crypto review does: hold for the maintainer before
 Track B's PR B2 (the registry row), not something a scope/compat check
 resolves.
 
-### Outstanding — Decision 1 (not resolved by this pass, by design)
+### Resolved — Decision 1
 
-Both reviews independently re-derive the single item this draft already
-names: the ecosystem-alignment half of Decision 1's original
-justification for ML-DSA-65 over ML-DSA-44 does not hold, because
-OpenSSH 10.6/10.6p2 and `draft-ietf-jose-pq-composite-sigs-07` both pair
-Ed25519 with ML-DSA-44, not ML-DSA-65. This is not a new finding — it is
-the same fact §14 Decision 1 and §17 open question 1 already disclose,
-re-checked and confirmed independently by both reviewers rather than
-taken on the draft's word. The margin-based reason (NIST category 3
-over category 2) stands untouched by either review.
+Both reviews independently re-derived the same fact §14 Decision 1 and
+§17 open question 1 already disclosed: the ecosystem-alignment half of
+Decision 1's original justification for ML-DSA-65 over ML-DSA-44 does
+not hold, because OpenSSH 10.6/10.6p2 and
+`draft-ietf-jose-pq-composite-sigs-07` both pair Ed25519 with ML-DSA-44,
+not ML-DSA-65. The margin-based reason (NIST category 3 over category
+2) stands untouched by either review.
 
 Both reviewers were explicit that this is a decision for the
 maintainer, not something a review resolves by fixing text or rebutting
-with evidence — there is nothing to rebut, since the checked facts
-agree with what the draft already says. Changing the row would cost one
-registry row and no verifier-code difference either way (§14). This
+with evidence. The maintainer was given the corrected reasoning and
+confirmed ML-DSA-65 on 2026-12-08 (§14, §17 Q1) — a deliberate trade of
+ecosystem alignment for a full NIST security category step. This
 review pass makes no change to Decision 1 or to the registered
 algorithm: open question 1 stays open, and this RFC should not proceed
 to adversarial content review or to Track B's PR B2 (the registry row)
