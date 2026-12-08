@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key as generate_rsa_key
@@ -165,6 +166,79 @@ class TestVerifyManifestSignature:
             "algorithm": "EdDSA",  # claimed algorithm; the key itself is P-256, not Ed25519
             "public_key": base64.b64encode(public_key_der).decode("ascii"),
             "signature": base64.b64encode(signature).decode("ascii"),
+        }
+        manifest_path.with_name(manifest_path.name + ".sig").write_text(json.dumps(sig))
+
+        status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
+        assert status.tier == "failed"
+
+    def test_fails_closed_on_unrecognized_key_oid_instead_of_raising(self, tmp_path):
+        # PQC design review, gate G3 (§0 item 10 / Appendix, probe Q2): with
+        # `cryptography` >= 47, load_der_public_key raises UnsupportedAlgorithm
+        # (instead of < 47's ValueError) for an SPKI whose algorithm OID the
+        # installed library does not recognise at all -- not merely "not Ed25519",
+        # but an OID it has no key class for. Before the fix, nothing in
+        # _verify_detached_sig caught that exception type, so it propagated out of
+        # verify_manifest_signature as an uncaught exception instead of the normal
+        # tier="failed" result every other verification failure in this function
+        # produces. The envelope is otherwise syntactically valid and claims
+        # algorithm: EdDSA (an attacker-controlled field, same as the P-256/RSA
+        # cases above), so it passes the early algorithm-string check and reaches
+        # the key parser.
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_text("project: x\n")
+
+        # Hand-built DER SubjectPublicKeyInfo: SEQUENCE { AlgorithmIdentifier {
+        # OID 1.2.3.4.5.6.7 (an arbitrary, unregistered arc -- not a key type any
+        # version of `cryptography` implements) }, BIT STRING (32 zero bytes,
+        # key-shaped padding only) }. Syntactically valid ASN.1; semantically an
+        # algorithm OID no installed cryptography version can map to a key class.
+        oid = bytes([0x06, 0x06, 0x2A, 0x03, 0x04, 0x05, 0x06, 0x07])
+        algorithm_identifier = bytes([0x30, len(oid)]) + oid
+        bit_string_content = bytes([0x00]) + bytes(32)
+        bit_string = bytes([0x03, len(bit_string_content)]) + bit_string_content
+        body = algorithm_identifier + bit_string
+        unknown_oid_spki = bytes([0x30, len(body)]) + body
+
+        sig = {
+            "key_id": "unknown-oid-key-1",
+            "algorithm": "EdDSA",  # claimed; the key's own OID is unrecognized, not Ed25519
+            "public_key": base64.b64encode(unknown_oid_spki).decode("ascii"),
+            "signature": base64.b64encode(b"\x00" * 64).decode("ascii"),
+        }
+        manifest_path.with_name(manifest_path.name + ".sig").write_text(json.dumps(sig))
+
+        # Must not raise -- this call itself is the regression check.
+        status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
+        assert status.tier == "failed"
+
+    def test_fails_closed_on_unsupported_algorithm_regardless_of_cryptography_version(
+        self, tmp_path, monkeypatch
+    ):
+        # Pins the fix to the specific exception type named in the PQC design
+        # review (G3): `cryptography` >= 47 raises
+        # cryptography.exceptions.UnsupportedAlgorithm for an unrecognized SPKI
+        # OID, not ValueError. The installed test-environment `cryptography`
+        # version determines which exception the real parser raises (see the
+        # hand-built-key test above); this test forces UnsupportedAlgorithm
+        # directly so the catch is verified on every `cryptography` version this
+        # suite happens to run under, not just whichever one is installed here.
+        import kcp_mcp.integrity as integrity_module
+
+        def _raise_unsupported_algorithm(*_args, **_kwargs):
+            raise UnsupportedAlgorithm("Unknown key type: 1.2.3.4.5.6.7")
+
+        monkeypatch.setattr(
+            integrity_module, "load_der_public_key", _raise_unsupported_algorithm
+        )
+
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_text("project: x\n")
+        sig = {
+            "key_id": "unknown-oid-key-2",
+            "algorithm": "EdDSA",
+            "public_key": base64.b64encode(b"\x00" * 44).decode("ascii"),
+            "signature": base64.b64encode(b"\x00" * 64).decode("ascii"),
         }
         manifest_path.with_name(manifest_path.name + ".sig").write_text(json.dumps(sig))
 

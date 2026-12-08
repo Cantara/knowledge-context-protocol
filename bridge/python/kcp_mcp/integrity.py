@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 import yaml
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
@@ -49,7 +49,13 @@ def _verify_detached_sig(manifest_bytes: bytes, sig: dict) -> bool:
             return False
         public_key.verify(base64.b64decode(signature_b64), manifest_bytes)
         return True
-    except (InvalidSignature, ValueError, TypeError):
+    except (InvalidSignature, ValueError, TypeError, UnsupportedAlgorithm):
+        # load_der_public_key's failure mode for a key whose SPKI OID it does not
+        # recognise is version-dependent: `cryptography` < 47 raises ValueError
+        # ("Unknown key type: ..."), >= 47 raises UnsupportedAlgorithm instead
+        # (PQC design review, G3 / §0 item 10). Both must land here as an ordinary
+        # verification failure, like a bad signature or a malformed key — never
+        # propagate past this function.
         return False
 
 
