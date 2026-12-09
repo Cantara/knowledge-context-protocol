@@ -67,6 +67,20 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Bouncy Castle lightweight API: ML-DSA-65 verification for construction
+             rfc10073-mldsa-ed25519 (RFC-0033 S4, S12.3). Floor is 1.85 (decided; 1.84
+             also probes as working per RFC-0033 S12.3, but the floor stays 1.85). Only
+             the lightweight org.bouncycastle.crypto.* API is used on the verification
+             path (KcpSignatureRegistry); no java.security.Security provider is
+             registered in production code. The jcajce composite Signature/KeyFactory
+             (also in this jar) is used ONLY as a differential test oracle, never on
+             the verification path (RFC-0033 S4.2 last bullet, S12.3). -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>1.85</version>
+        </dependency>
+
         <!-- Test -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -110,6 +124,21 @@
                                 </transformer>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>
+                            <!-- bcprov-jdk18on is a signed jar (META-INF/BCRSA204.{SF,RSA},
+                                 RFC-0033 S12.3). Those signature files describe only the
+                                 unshaded jar and break the shaded jar's own signature
+                                 verification (java.lang.SecurityException: "Invalid
+                                 signature file digest") if carried into it unfiltered. -->
+                            <filters>
+                                <filter>
+                                    <artifact>org.bouncycastle:bcprov-jdk18on</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
                             <shadedArtifactAttached>true</shadedArtifactAttached>
                             <shadedClassifierName>jar-with-dependencies</shadedClassifierName>
                         </configuration>
