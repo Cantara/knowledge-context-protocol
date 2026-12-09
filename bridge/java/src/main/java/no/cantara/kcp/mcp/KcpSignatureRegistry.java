@@ -47,7 +47,7 @@ final class KcpSignatureRegistry {
     }
 
     /**
-     * The production registry. MUST equal, row for row, the one row of
+     * The production registry. MUST equal, row for row, the rows of
      * {@code conformance/registry/signature-algorithms.json} (RFC-0032 S4.5 "each
      * implementation has a test that compares its table ... with the shared registry
      * file") -- see KcpSignatureRegistryTest#tableMatchesSharedRegistryFile. An
