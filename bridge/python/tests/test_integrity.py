@@ -13,14 +13,19 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kcp.model import ContentHash, KnowledgeUnit
 
+import kcp_mcp.integrity as integrity_module
 from kcp_mcp.integrity import (
     REGISTRY,
     EnvelopeError,
     _CONSTRUCTIONS,
+    _CONSTRUCTION_SELF_TESTS,
     _has_allowlist_standing,
+    _mldsa_ed25519_self_test,
     _REGISTRY_IMPLEMENTATION_ONLY_FIELDS,
     _strict_parse_envelope,
     _verify_candidate,
+    _verify_rfc10073_mldsa_ed25519,
+    is_algorithm_implemented,
     is_never_load_kind,
     verify_manifest_signature,
     verify_unit_content_hash,
@@ -33,6 +38,7 @@ _REGISTRY_FILE = _REPO_ROOT / "conformance" / "registry" / "signature-algorithms
 _ENVELOPE_VECTORS_FILE = _REPO_ROOT / "conformance" / "vectors" / "envelope" / "strict-parsing.json"
 _EDDSA_VECTORS_FILE = _REPO_ROOT / "conformance" / "vectors" / "signature" / "eddsa.json"
 _DISPATCH_VECTOR_FILE = _REPO_ROOT / "conformance" / "vectors" / "signature" / "dispatch-synthetic-row.json"
+_MLDSA_ED25519_VECTORS_FILE = _REPO_ROOT / "conformance" / "vectors" / "signature" / "ml-dsa-65-ed25519.json"
 
 _ENVELOPE_VECTORS = (
     json.loads(_ENVELOPE_VECTORS_FILE.read_text(encoding="utf-8"))["vectors"]
@@ -41,6 +47,11 @@ _ENVELOPE_VECTORS = (
 )
 _EDDSA_VECTORS = (
     json.loads(_EDDSA_VECTORS_FILE.read_text(encoding="utf-8"))["vectors"] if _EDDSA_VECTORS_FILE.is_file() else []
+)
+_MLDSA_ED25519_VECTORS = (
+    json.loads(_MLDSA_ED25519_VECTORS_FILE.read_text(encoding="utf-8"))["vectors"]
+    if _MLDSA_ED25519_VECTORS_FILE.is_file()
+    else []
 )
 
 
@@ -558,7 +569,16 @@ class TestAdditionalSignatures:
         top = sign_entry(manifest_bytes, "top-key")
         unsupported = {
             "key_id": "future-key",
-            "algorithm": "ML-DSA-65-Ed25519",  # not a Track-A row; Track B registers it later
+            # Any name with no REGISTRY row at all, so this candidate is
+            # "unsupported" (§6.3) rather than "implemented and failing"
+            # (§5.1, fatal). Was "ML-DSA-65-Ed25519" before RFC-0033 (PR B3)
+            # gave that name a REGISTRY row in THIS bridge -- these 44 zero
+            # bytes are not a valid ML-DSA-65-Ed25519 key under that row
+            # (wrong prefix, wrong length), so once the row exists this
+            # candidate is "implemented but fails verification", which
+            # RFC-0032 §5.1 makes fatal, not "unsupported": the premise this
+            # test exercises needs a name that stays unregistered.
+            "algorithm": "ML-DSA-87",  # RFC-0033 §14 Decision 2: explicitly out of scope, never registered here
             "public_key": base64.b64encode(b"\x00" * 44).decode("ascii"),
             "signature": base64.b64encode(b"\x00" * 64).decode("ascii"),
         }
@@ -607,3 +627,159 @@ class TestAdditionalSignatures:
 
         status = verify_manifest_signature(manifest_path, keys_path)
         assert status.tier == "trusted"
+
+
+class TestMldsaEd25519SignatureVectors:
+    """Function-level vectors (conformance/vectors/signature/ml-dsa-65-ed25519.json,
+    RFC-0033 §3-§4 / §12, §13 C26) for construction `rfc10073-mldsa-ed25519`, run
+    through _verify_rfc10073_mldsa_ed25519 directly -- all 26 vectors: the two real
+    KCP signatures, every rejection RFC-0033 §4.4 lists, and the RFC 10073 Appendix E
+    vectors (an oracle this repository did not write) under their own context and
+    under the wrong one.
+
+    Each vector's `context_b64` is a TEST INPUT ONLY (the file's own $schema_note):
+    a production verifier always uses the registry row's application context,
+    KCP-MANIFEST-SIG-V1, and has no way to be given another -- _CONSTRUCTIONS
+    dispatch (_verify_candidate) never supplies anything but (public_key, message,
+    signature). Passing a vector's own context_b64 here, through the keyword-only
+    `application_context` parameter nothing else in this codebase can reach, is
+    what lets this same function be checked against RFC 10073's own vectors."""
+
+    @pytest.mark.parametrize("vector", _MLDSA_ED25519_VECTORS, ids=lambda v: v["name"])
+    def test_vector_matches_expected_result(self, vector):
+        public_key = base64.b64decode(vector["public_key"])
+        message = base64.b64decode(vector["message_b64"])
+        signature = base64.b64decode(vector["signature"])
+        context = base64.b64decode(vector["context_b64"])
+        result = _verify_rfc10073_mldsa_ed25519(public_key, message, signature, application_context=context)
+        assert result is (vector["expect"] == "valid"), vector["name"]
+
+    def test_vectors_file_was_found(self):
+        assert _MLDSA_ED25519_VECTORS, f"no ML-DSA-65-Ed25519 vectors found at {_MLDSA_ED25519_VECTORS_FILE}"
+
+    def test_vectors_file_has_26_vectors(self):
+        # RFC-0033 §13: "26 function-level vectors". Pins the count so a
+        # future edit to the shared file that silently drops a vector is
+        # caught here, not just by a smaller-than-expected parametrize run.
+        assert len(_MLDSA_ED25519_VECTORS) == 26
+
+    def test_production_dispatch_matches_the_direct_call_for_the_kcp_vectors(self):
+        # The two vectors whose context_b64 IS KCP-MANIFEST-SIG-V1 (the two
+        # real KCP signatures) must give the same answer run through the
+        # REAL registry row and _verify_candidate as run directly above --
+        # proving the registered row's own params agree with this
+        # construction's hardcoded constants, not just that the construction
+        # is correct in isolation.
+        row = REGISTRY["ML-DSA-65-Ed25519"]
+        for name in ("kcp-valid", "kcp-valid-signed-with-node-crypto"):
+            vector = next(v for v in _MLDSA_ED25519_VECTORS if v["name"] == name)
+            candidate = {"public_key": vector["public_key"], "signature": vector["signature"]}
+            message = base64.b64decode(vector["message_b64"])
+            assert _verify_candidate(row, candidate, message) is True, name
+
+
+class TestMldsaEd25519SelfTest:
+    """RFC-0033 §4.5: the known-answer self-test that decides 'implemented
+    in the current runtime', and is_algorithm_implemented()'s use of it."""
+
+    def test_self_test_passes_on_this_runtime(self):
+        # This repo's floor is cryptography>=48.0.0 (pyproject.toml); on any
+        # environment meeting it, all three §4.5 checks must hold.
+        assert _mldsa_ed25519_self_test() is True
+
+    def test_is_algorithm_implemented_true_for_the_registered_row(self):
+        assert is_algorithm_implemented("ML-DSA-65-Ed25519") is True
+
+    def test_registered_in_the_shared_construction_dispatch_table(self):
+        # RFC-0033 §4.5 / conformance/README.md: capability comes from the
+        # SAME map _verify_candidate dispatches through, never a second,
+        # independently maintained list.
+        assert _CONSTRUCTIONS["rfc10073-mldsa-ed25519"] is _verify_rfc10073_mldsa_ed25519
+        assert _CONSTRUCTION_SELF_TESTS["rfc10073-mldsa-ed25519"] is _mldsa_ed25519_self_test
+
+    def test_self_test_fails_if_the_positive_vector_itself_is_tampered(self, monkeypatch):
+        # Pins the self-test's own sensitivity: feed it a public key that is
+        # not the one its stored valid signature was made for, and it must
+        # report False, not raise and not pass by accident.
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+        bogus_key = base64.b64encode(MLDSA65PrivateKey.generate().public_key().public_bytes_raw()).decode("ascii")
+        monkeypatch.setattr(integrity_module, "_MLDSA_ED25519_SELF_TEST_PUBLIC_KEY_B64", bogus_key, raising=False)
+        # The stored key is a full SPKI-prefixed composite key, not a raw
+        # ML-DSA-only key, so this isn't expected to parse as a valid
+        # composite at all -- the point is only that it must not silently
+        # verify, by construction (prefix check) or otherwise.
+        assert _mldsa_ed25519_self_test() is False
+
+
+class TestQuantumSafeCapabilityGating:
+    """RFC-0033 §4.5/§5.1/§6.3: a REGISTRY row whose construction is in
+    _CONSTRUCTIONS but whose self-test does NOT pass on this runtime must be
+    treated exactly like an unregistered algorithm name by
+    verify_manifest_signature -- fatal if it is the top-level candidate
+    (§5.2, never skipped), unsupported-and-surfaced (never fatal on its own)
+    if it is an additional one (§6.3). This is what tells "registered but
+    not implemented here" (not this runtime's fault, §10.4) apart from
+    "registered, implemented, and the signature is simply wrong" (fatal
+    either way, §5.1) -- a real ML-DSA-65-Ed25519 signature is used in both
+    tests below specifically so a bug that fell back to "attempt
+    verification anyway" would still see a VALID signature, and so could
+    only be caught by checking the tier/fatality, not by a signature
+    happening to fail."""
+
+    _KCP_VALID_VECTOR = next(v for v in _MLDSA_ED25519_VECTORS if v["name"] == "kcp-valid") if _MLDSA_ED25519_VECTORS else None
+
+    @pytest.fixture
+    def force_mldsa_ed25519_unimplemented(self, monkeypatch):
+        """Simulates a runtime whose self-test fails (old `cryptography`,
+        RFC-0033 §4.5) WITHOUT touching REGISTRY or _CONSTRUCTIONS -- both
+        still declare the row, exactly as this module's source always does
+        regardless of the installed library version."""
+        monkeypatch.setitem(_CONSTRUCTION_SELF_TESTS, "rfc10073-mldsa-ed25519", lambda: False)
+        integrity_module._capability_cache.clear()
+        yield
+        integrity_module._capability_cache.clear()
+
+    def test_top_level_hybrid_only_is_failed_not_verification_attempted(
+        self, tmp_path, force_mldsa_ed25519_unimplemented
+    ):
+        vector = self._KCP_VALID_VECTOR
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_bytes(base64.b64decode(vector["message_b64"]))
+        sig = {
+            "key_id": "conformance-key-pq-1",
+            "algorithm": "ML-DSA-65-Ed25519",
+            "public_key": vector["public_key"],
+            "signature": vector["signature"],
+        }
+        manifest_path.with_name("knowledge.yaml.sig").write_text(json.dumps(sig))
+
+        status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
+        assert status.tier == "failed"
+        assert "unimplemented" in status.reason
+
+    def test_additional_entry_is_unsupported_not_fatal_when_self_test_fails(
+        self, tmp_path, capsys, force_mldsa_ed25519_unimplemented
+    ):
+        vector = self._KCP_VALID_VECTOR
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_bytes(base64.b64decode(vector["message_b64"]))
+        manifest_bytes = manifest_path.read_bytes()
+
+        top = sign_entry(manifest_bytes, "top-key")
+        additional = {
+            "key_id": "conformance-key-pq-1",
+            "algorithm": "ML-DSA-65-Ed25519",
+            "public_key": vector["public_key"],
+            "signature": vector["signature"],
+        }
+        envelope = dict(top, additional_signatures=[additional])
+        manifest_path.with_name("knowledge.yaml.sig").write_text(json.dumps(envelope))
+
+        keys_path = tmp_path / "trusted-keys.yaml"
+        keys_path.write_text(f'keys:\n  - key_id: {top["key_id"]}\n    public_key: "{top["public_key"]}"\n')
+
+        status = verify_manifest_signature(manifest_path, keys_path)
+        assert status.tier == "trusted"
+        assert status.key_id == top["key_id"]
+        assert "conformance-key-pq-1" in capsys.readouterr().err

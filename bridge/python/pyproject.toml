@@ -18,8 +18,15 @@ dependencies = [
     # is a migration, tracked separately.
     "mcp>=1.0.0,<2",
     # Ed25519 signature verification for the RFC-0018 S4.2 manifest-integrity gate
-    # (integrity.py) — no Ed25519 support in the stdlib.
-    "cryptography>=41.0.0",
+    # (integrity.py) — no Ed25519 support in the stdlib. Floor raised from
+    # >=41.0.0 to >=48.0.0 by RFC-0033 Decision 5: ML-DSA-65 support
+    # (cryptography.hazmat.primitives.asymmetric.mldsa) is functional only at
+    # >=48.0.0 — 47.0.0 has the module but it does not work (from_public_bytes
+    # raises UnsupportedAlgorithm), 46.x has no mldsa module at all. One floor
+    # for everyone, no optional extra and no second code path (Decision 5):
+    # an environment pinned below 48 fails to install this release instead of
+    # installing it and having ML-DSA-65-Ed25519 silently never verify.
+    "cryptography>=48.0.0",
 ]
 
 [project.optional-dependencies]
