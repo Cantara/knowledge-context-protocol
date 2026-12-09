@@ -562,13 +562,15 @@ known-answer self-test, never a version or import check. `shared/src/signature.t
 (`is_algorithm_implemented`), and `bridge/java/.../KcpSignatureRegistry.java`
 (`isAlgorithmImplemented`) each add this as a small, generic capability function:
 a row's construction must have a verification entry in that language's own table
-(`CONSTRUCTIONS`, `_CONSTRUCTIONS`, the `verifyCandidate` `switch`) before it's even
-considered, and — once a later PR wires `rfc10073-mldsa-ed25519` in and registers its
-self-test alongside it — the three known-answer vectors of RFC-0033 §4.5 actually run.
-Nothing here is a hardcoded "this language doesn't support ML-DSA yet" list: today
-every language's function returns `false` for `ML-DSA-65-Ed25519` simply because no
-`CONSTRUCTIONS`/`_CONSTRUCTIONS`/`switch` entry exists for `rfc10073-mldsa-ed25519`
-yet, and it starts returning `true` the moment one does, with no further change to
+(`CONSTRUCTIONS` in TypeScript/Java, `_CONSTRUCTIONS` in Python — the same map
+`verifyCandidate`/`verify_candidate` dispatches through, not a second,
+independently maintained list) before it's even considered, and — once a later
+PR wires `rfc10073-mldsa-ed25519` in and registers its self-test alongside it —
+the three known-answer vectors of RFC-0033 §4.5 actually run. Nothing here is a
+hardcoded "this language doesn't support ML-DSA yet" list: today every
+language's function returns `false` for `ML-DSA-65-Ed25519` simply because no
+`CONSTRUCTIONS`/`_CONSTRUCTIONS` entry exists for `rfc10073-mldsa-ed25519` yet,
+and it starts returning `true` the moment one does, with no further change to
 this function, its callers, or the fixtures below.
 
 The new serving fixtures `fixtures/serving/ml-dsa-65-ed25519-hybrid-only/` and
