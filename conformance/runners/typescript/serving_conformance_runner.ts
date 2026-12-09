@@ -30,6 +30,7 @@ import { join, resolve, dirname } from "node:path";
 import { parseFile } from "../../../bridge/typescript/src/parser.js";
 import { readUnitContent } from "../../../bridge/typescript/src/content.js";
 import { verifyManifestSignature } from "../../../bridge/typescript/src/integrity.js";
+import { isAlgorithmImplemented } from "../../../shared/src/signature.js";
 
 interface ExpectedServing {
   server_startup: "ok" | "refused";
@@ -42,7 +43,19 @@ interface ExpectedServing {
    *  the only observable the schema's other two fields can't distinguish
    *  (both "trusted" and "known" start the server and serve every unit). */
   signature_tier?: "trusted" | "known" | "unsigned";
+  /** RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2). See
+   *  conformance/README.md "Serving conformance". */
+  requires?: string[];
+  if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
   _note?: string;
+}
+
+function hasRequiredCapabilities(requires: string[] | undefined): boolean {
+  if (!requires) return true;
+  return requires.every((cap) => {
+    const [kind, name] = cap.split(":", 2);
+    return kind === "signature" && isAlgorithmImplemented(name);
+  });
 }
 
 let passed = 0;
@@ -64,7 +77,11 @@ function runScenario(dir: string): void {
   const label = relativeName(dir);
   const manifestPath = join(dir, "knowledge.yaml");
   const keysPath = join(dir, "trusted-keys.yaml");
-  const expected: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const expected: ExpectedServing =
+    hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+      ? raw
+      : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
   const failures: string[] = [];
 
   const sigStatus = verifyManifestSignature(manifestPath, keysPath);

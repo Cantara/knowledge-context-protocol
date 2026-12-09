@@ -7,5 +7,20 @@
     "signature_len": 64,
     "construction": "ed25519-pure",
     "params": {}
+  },
+  {
+    "name": "ML-DSA-65-Ed25519",
+    "quantum_safe": true,
+    "spki_prefix_hex": "308207d1300a06082b06010505070630038207c100",
+    "public_key_len": 2005,
+    "signature_len": 3373,
+    "construction": "rfc10073-mldsa-ed25519",
+    "params": {
+      "mldsa_parameter_set": "ML-DSA-65",
+      "mldsa_public_key_len": 1952,
+      "mldsa_signature_len": 3309,
+      "label": "COMPSIG-MLDSA65-Ed25519-SHA512",
+      "context": "KCP-MANIFEST-SIG-V1"
+    }
   }
 ]

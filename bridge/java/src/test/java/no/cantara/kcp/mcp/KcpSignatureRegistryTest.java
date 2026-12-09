@@ -31,9 +31,13 @@ class KcpSignatureRegistryTest {
 
     /**
      * S4.5: "Each implementation has a test that compares its table, row by row, with
-     * the shared registry file, for every row it claims to support." This bridge
-     * claims to support exactly the one EdDSA row this PR registers (Track A has no
-     * second algorithm).
+     * the shared registry file, for every row it claims to support" -- not a whole-file
+     * equality. Since RFC-0033 the shared file can have rows this bridge doesn't (yet)
+     * implement (ML-DSA-65-Ed25519, PRs B3-B5): {@code PRODUCTION_TABLE} MAY be a strict
+     * subset of the file's rows, capability-gated, but every row it does have MUST be in
+     * the file and byte-identical to it -- no silent divergence on what IS implemented,
+     * and {@code PRODUCTION_TABLE} must never claim a row the file doesn't have (that
+     * would be a superset).
      */
     @Test
     void tableMatchesSharedRegistryFile() throws IOException {
@@ -41,19 +45,24 @@ class KcpSignatureRegistryTest {
             fail("Shared registry file not found at " + REGISTRY_FILE.toAbsolutePath());
         }
         JsonNode rows = JSON.readTree(Files.readString(REGISTRY_FILE));
-        assertEquals(1, rows.size(), "registry file is expected to have exactly one row in Track A");
 
-        JsonNode row = rows.get(0);
-        assertEquals(1, KcpSignatureRegistry.PRODUCTION_TABLE.size(),
-                "Java's table does not have exactly one row");
-        KcpSignatureRegistry.AlgorithmRow javaRow = KcpSignatureRegistry.PRODUCTION_TABLE.get(0);
+        for (KcpSignatureRegistry.AlgorithmRow javaRow : KcpSignatureRegistry.PRODUCTION_TABLE) {
+            JsonNode row = null;
+            for (JsonNode candidate : rows) {
+                if (candidate.get("name").asText().equals(javaRow.name())) {
+                    row = candidate;
+                    break;
+                }
+            }
+            assertTrue(row != null, javaRow.name() + " is in PRODUCTION_TABLE but not in the shared registry file");
 
-        assertEquals(row.get("name").asText(), javaRow.name());
-        assertEquals(row.get("quantum_safe").asBoolean(), javaRow.quantumSafe());
-        assertEquals(row.get("public_key_len").asInt(), javaRow.publicKeyLen());
-        assertEquals(row.get("signature_len").asInt(), javaRow.signatureLen());
-        assertEquals(row.get("construction").asText(), javaRow.construction());
-        assertEquals(row.get("spki_prefix_hex").asText(), toHex(javaRow.spkiPrefix()));
+            assertEquals(row.get("name").asText(), javaRow.name());
+            assertEquals(row.get("quantum_safe").asBoolean(), javaRow.quantumSafe());
+            assertEquals(row.get("public_key_len").asInt(), javaRow.publicKeyLen());
+            assertEquals(row.get("signature_len").asInt(), javaRow.signatureLen());
+            assertEquals(row.get("construction").asText(), javaRow.construction());
+            assertEquals(row.get("spki_prefix_hex").asText(), toHex(javaRow.spkiPrefix()));
+        }
     }
 
     /**

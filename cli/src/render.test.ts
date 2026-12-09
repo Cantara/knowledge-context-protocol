@@ -1490,7 +1490,19 @@ describe("shared/src/signature.ts — RFC-0032 registry and envelope primitives 
     const fileRegistry = JSON.parse(
       readFileSync(join(CONFORMANCE_DIR, "registry/signature-algorithms.json"), "utf8")
     ) as RegistryRow[];
-    expect(REGISTRY).toEqual(fileRegistry);
+    // RFC-0032 §4.5: "a test that compares its table, row by row, with the
+    // shared registry file, for every row it claims to support" — not a
+    // whole-file equality. Since RFC-0033 the shared file can have rows this
+    // implementation doesn't (yet) implement (ML-DSA-65-Ed25519, PRs B3-B5):
+    // REGISTRY MAY be a strict subset of the file's rows, capability-gated,
+    // but every row REGISTRY does have MUST be in the file and byte-identical
+    // to it — no silent divergence on what IS implemented, and never a row
+    // REGISTRY has that the file doesn't (that would be a superset).
+    for (const row of REGISTRY) {
+      const fileRow = fileRegistry.find((r) => r.name === row.name);
+      expect(fileRow, `REGISTRY row '${row.name}' is not in the shared registry file`).toBeDefined();
+      expect(row).toEqual(fileRow);
+    }
   });
 
   it("replays conformance/vectors/envelope/strict-parsing.json (RFC-0032 §10 'Envelope vectors')", () => {

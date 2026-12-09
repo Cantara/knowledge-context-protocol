@@ -32,6 +32,7 @@ import { describe, expect, it } from "vitest";
 import { createKcpServer } from "../src/server.js";
 import { readUnitContent } from "../src/content.js";
 import { verifyManifestSignature } from "../src/integrity.js";
+import { isAlgorithmImplemented } from "../src/signature.js";
 
 interface ExpectedServing {
   server_startup: "ok" | "refused";
@@ -44,6 +45,24 @@ interface ExpectedServing {
    *  changes server_startup or reads here. See conformance/README.md's
    *  "signature_tier" section. */
   signature_tier?: "trusted" | "known" | "unsigned";
+  /** RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2): capabilities
+   *  ("signature:<algorithm-name>") this runner must have for the main
+   *  expectation to apply; otherwise `if_unsupported`'s outcome applies
+   *  instead. Capability is decided by `isAlgorithmImplemented`'s
+   *  known-answer self-test (RFC-0033 §4.5), never by a hardcoded list. */
+  requires?: string[];
+  if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+}
+
+/** `requires: ["signature:<name>", ...]` — true only if every named algorithm
+ *  is implemented in this runtime (RFC-0033 §4.5's self-test, not a version
+ *  or import check). See conformance/README.md "Serving conformance". */
+function hasRequiredCapabilities(requires: string[] | undefined): boolean {
+  if (!requires) return true;
+  return requires.every((cap) => {
+    const [kind, name] = cap.split(":", 2);
+    return kind === "signature" && isAlgorithmImplemented(name);
+  });
 }
 
 const FIXTURES_ROOT = resolve(import.meta.dirname, "..", "..", "..", "conformance", "fixtures", "serving");
@@ -65,7 +84,11 @@ describe("kcp-mcp (TypeScript bridge) — serving conformance (shared fixtures)"
     (_name, dir) => {
       const manifestPath = join(dir, "knowledge.yaml");
       const keysPath = join(dir, "trusted-keys.yaml");
-      const expected: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+      const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+      const expected: ExpectedServing =
+        hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+          ? raw
+          : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
 
       let startup: "ok" | "refused";
       let startupError: string | undefined;

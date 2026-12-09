@@ -11,9 +11,10 @@ consistent results across languages, at three different layers:
   questions are NOT the same — see "Why a separate `serving/` layer" below.
 - **Signature algorithm registry and vectors** (`registry/`, `vectors/signature/`,
   `vectors/envelope/`): the closed, machine-readable list of signature algorithms a
-  conforming verifier may accept (RFC-0032 §4), and function-level ground truth for
-  the per-language signature-verification and envelope-parsing unit tests that consume
-  it. See "Signature algorithm registry and vectors (RFC-0032)" below.
+  conforming verifier may accept (RFC-0032 §4, now with the second row RFC-0033 §3.1
+  registers), and function-level ground truth for the per-language
+  signature-verification and envelope-parsing unit tests that consume it. See
+  "Signature algorithm registry and vectors (RFC-0032)" below.
 
 ## Structure
 
@@ -472,12 +473,20 @@ It adds the shared registry file, two layers of function-level vectors, the six
 fields documented above. Nothing in `bridge/`, `cli/src/render.ts`, or `shared/` was
 touched.
 
+**Updated 2026-12-09, PR B2 (Track B, RFC-0033)**: the registry file gains its second
+row, `ML-DSA-65-Ed25519` (§3.1 below). Still data/scaffolding only in the sense that
+matters most — **no verifier implements the new row yet** (that is PRs B3–B5) — but
+unlike PR A2 this one *does* touch `shared/`, `bridge/python`, `bridge/java` and the
+four registry-equality tests: see "The registry tests, loosened" and "Capability
+detection" below.
+
 ### `registry/signature-algorithms.json`
 
 The KCP Signature Algorithm Registry (RFC-0032 §4): the complete, closed list of
 `algorithm` names a conforming verifier may accept in a `<manifest>.sig` envelope.
-Structure and field meanings are normative in RFC-0032 §4.2; the file itself is
-exactly RFC-0032 §4.3's JSON block — a bare array of rows:
+Structure and field meanings are normative in RFC-0032 §4.2; the file is a bare array
+of rows, each exactly the shape RFC-0032 §4.3 (`EdDSA`) and RFC-0033 §3.1
+(`ML-DSA-65-Ed25519`) specify:
 
 ```json
 [
@@ -489,6 +498,21 @@ exactly RFC-0032 §4.3's JSON block — a bare array of rows:
     "signature_len": 64,
     "construction": "ed25519-pure",
     "params": {}
+  },
+  {
+    "name": "ML-DSA-65-Ed25519",
+    "quantum_safe": true,
+    "spki_prefix_hex": "308207d1300a06082b06010505070630038207c100",
+    "public_key_len": 2005,
+    "signature_len": 3373,
+    "construction": "rfc10073-mldsa-ed25519",
+    "params": {
+      "mldsa_parameter_set": "ML-DSA-65",
+      "mldsa_public_key_len": 1952,
+      "mldsa_signature_len": 3309,
+      "label": "COMPSIG-MLDSA65-Ed25519-SHA512",
+      "context": "KCP-MANIFEST-SIG-V1"
+    }
   }
 ]
 ```
@@ -496,21 +520,73 @@ exactly RFC-0032 §4.3's JSON block — a bare array of rows:
 | Field | Meaning |
 |---|---|
 | `name` | The exact `algorithm` string, compared byte-for-byte, case-sensitive. |
-| `quantum_safe` | Boolean. RFC-0032 attaches no behaviour to it in this PR; present so the schema doesn't change when a later RFC needs it. |
+| `quantum_safe` | Boolean. `false` for `EdDSA`; `true` for `ML-DSA-65-Ed25519` (RFC-0033 §6.1 — a verified signature under the row can't be forged by breaking only the classical component, including with a quantum computer). |
 | `spki_prefix_hex` | Constant bytes the decoded `public_key` MUST start with. |
 | `public_key_len` | Exact length in bytes of the decoded `public_key`. |
 | `signature_len` | Exact length in bytes of the decoded `signature`. |
-| `construction` | One identifier from a closed set of verification procedures (RFC-0032 §4.4). Today: `ed25519-pure` only. |
-| `params` | Constants for the construction. Empty for `ed25519-pure`. |
+| `construction` | One identifier from a closed set of verification procedures (RFC-0032 §4.4): `ed25519-pure`, or `rfc10073-mldsa-ed25519` (RFC-0033 §4.1 — the RFC 10073 composite ML-DSA-65+Ed25519, application context `KCP-MANIFEST-SIG-V1`). |
+| `params` | Constants for the construction. Empty for `ed25519-pure`; the ML-DSA parameter set, component lengths, `Label` and application context for `rfc10073-mldsa-ed25519`. |
 
-This file is the **normative, machine-readable** form the RFC describes as "planned"
-(RFC-0032 §4.2) and, per §4.5, each implementation's eventual job is to keep its own
-constant table and have a unit test assert that table equals this file row by row for
-every row it claims to support — an implementation MUST NOT load this file from disk
-or the network at runtime. No per-language table exists yet (that is PRs A3–A5); this
-PR only adds the shared file itself, with the one row that matches what every
-implementation already does today. **It contains no post-quantum row** — Track B
-(RFC-0033, not part of this repository's accepted plan yet) would add one.
+This file is the **normative, machine-readable** form of RFC-0032 §4.3 / RFC-0033
+§3.1 and, per RFC-0032 §4.5, each implementation's job is to keep its own constant
+table and have a unit test assert that table equals this file row by row **for every
+row it claims to support** — an implementation MUST NOT load this file from disk or
+the network at runtime, and its table MAY be a strict subset of this file's rows
+(never a superset, never a mismatch on a row it does claim). **As of this PR, every
+first-party implementation's table is still EdDSA-only** — `ML-DSA-65-Ed25519` is in
+the shared file and registered as a name, but not yet implemented anywhere (PRs
+B3–B5 add that, per language).
+
+### The registry tests, loosened (RFC-0033 §3.2, PR B2)
+
+Before this PR, each language's registry-equality test asserted its whole table
+equalled the whole shared file (`REGISTRY == fileRegistry`, `len(shared) ==
+len(REGISTRY)`, "registry file is expected to have exactly one row") — correct only
+as long as the file had exactly the rows every implementation had. Adding a row
+nothing implements yet would have failed all four **[verified, Appendix A.6 of
+RFC-0033]**. Each test now asserts the direction RFC-0032 §4.5 actually specifies:
+every row the implementation's own table has is in the shared file and
+byte-identical to it (`bridge/typescript/tests/integrity.test.ts`,
+`cli/src/render.test.ts`, `bridge/python/tests/test_integrity.py`
+`TestAlgorithmRegistryTable.test_matches_shared_registry_file`,
+`bridge/java/.../KcpSignatureRegistryTest#tableMatchesSharedRegistryFile`) — never the
+reverse, and never a whole-file size/equality check. A language's table may now be a
+subset of the file; it may never claim a row the file doesn't have, or diverge from a
+row it does implement.
+
+### Capability detection (RFC-0033 §4.5)
+
+RFC-0033 §4.5 requires that "implemented in the current runtime" come from a
+known-answer self-test, never a version or import check. `shared/src/signature.ts`
+(`isAlgorithmImplemented`), `bridge/python/kcp_mcp/integrity.py`
+(`is_algorithm_implemented`), and `bridge/java/.../KcpSignatureRegistry.java`
+(`isAlgorithmImplemented`) each add this as a small, generic capability function:
+a row's construction must have a verification entry in that language's own table
+(`CONSTRUCTIONS` in TypeScript/Java, `_CONSTRUCTIONS` in Python — the same map
+`verifyCandidate`/`verify_candidate` dispatches through, not a second,
+independently maintained list) before it's even considered, and — once a later
+PR wires `rfc10073-mldsa-ed25519` in and registers its self-test alongside it —
+the three known-answer vectors of RFC-0033 §4.5 actually run. Nothing here is a
+hardcoded "this language doesn't support ML-DSA yet" list: today every
+language's function returns `false` for `ML-DSA-65-Ed25519` simply because no
+`CONSTRUCTIONS`/`_CONSTRUCTIONS` entry exists for `rfc10073-mldsa-ed25519` yet,
+and it starts returning `true` the moment one does, with no further change to
+this function, its callers, or the fixtures below.
+
+The new serving fixtures `fixtures/serving/ml-dsa-65-ed25519-hybrid-only/` and
+`fixtures/serving/ml-dsa-65-ed25519-dual-additional-unsupported/` read this capability
+through the `requires`/`if_unsupported` schema fields RFC-0032 PR A2 already defined
+but no fixture had used until now (see "Serving conformance" above): the first is
+capability-gated (its outcome genuinely differs — `trusted` once some PR implements
+the row, `failed`/refused today, since RFC-0032 §5.1 never skips an unimplemented top
+level); the second is capability-*invariant* by construction (the hybrid key is
+deliberately not allowlisted, so whether the additional candidate verifies or is
+recorded unsupported, the tier is always `trusted` through the top-level `EdDSA`
+signature either way) and carries no `requires`. Each bridge's and the CLI's own
+`serving-conformance.test.ts`/`test_serving_conformance.py`/`ServingConformanceTest`
+(not just the standalone runner scripts) now read `requires`/`if_unsupported` and
+substitute `if_unsupported`'s `server_startup`/`signature_tier` when a required
+capability is missing — `reads` is never substituted, per the schema's own rule.
 
 ### `vectors/signature/*.json` — function-level signature vectors
 
@@ -539,26 +615,31 @@ parse-time vectors (see `vectors/envelope/` for those).
   hardcoded length). `fixtures/serving/unregistered-algorithm-test-row/` is the
   serving-level confirmation that no real binary has this row reachable today.
 - `ml-dsa-65-ed25519.json` — added 2026-12-08 with the **draft** of RFC-0033 (Track B,
-  PR B1). **No test reads this file and no implementation verifies this algorithm
-  yet.** 26 vectors for the algorithm RFC-0033 proposes to register,
-  `ML-DSA-65-Ed25519` (construction `rfc10073-mldsa-ed25519`: the RFC 10073 composite
-  `id-MLDSA65-Ed25519-SHA512` with application context `KCP-MANIFEST-SIG-V1`): two
-  valid KCP signatures made by two different libraries, the rejections RFC-0033 §4.4
-  lists (each half tampered, wrong context at either of the two places a context
-  applies, components over the raw message, wrong lengths, wrong OID, wrong parameter
-  set), and the RFC 10073 Appendix E vectors for this algorithm as an oracle not
-  written here. Two differences from the files above:
+  PR B1); the row it describes landed in `registry/signature-algorithms.json` and the
+  four registry tests were loosened to allow it, by PR B2 (2026-12-09, see "The
+  registry tests, loosened" above). **No test reads this file yet, and no
+  implementation verifies this algorithm yet** — that is PRs B3–B5; the two new
+  serving fixtures below exercise the registry row and the envelope/allowlist/tier
+  machinery around it, not this file's 26 function-level vectors directly. 26 vectors
+  for `ML-DSA-65-Ed25519` (construction `rfc10073-mldsa-ed25519`: the RFC 10073
+  composite `id-MLDSA65-Ed25519-SHA512` with application context
+  `KCP-MANIFEST-SIG-V1`): two valid KCP signatures made by two different libraries,
+  the rejections RFC-0033 §4.4 lists (each half tampered, wrong context at either of
+  the two places a context applies, components over the raw message, wrong lengths,
+  wrong OID, wrong parameter set), and the RFC 10073 Appendix E vectors for this
+  algorithm as an oracle not written here. Two differences from the files above:
   - Each vector has a `context_b64` member: the application context the test passes
     to the construction. It is a test input only. A production verifier always uses
     the row's context and cannot be given another; the vectors with a different
     context exist to check the combiner against RFC 10073's own vectors and to show
     that signatures under any other context are rejected.
-  - The file carries the proposed row as `proposed_registry_row`. **The row is not in
-    `registry/signature-algorithms.json`**, which still has one row: all four
-    implementations' registry tests compare their table with that whole file and
-    fail if a second row is added before they implement it (RFC-0033 §3.2 and
-    Appendix A.6). PR B2 adds the row to the registry file, together with the change
-    to those tests.
+  - The file still carries the row as `proposed_registry_row`, left as-is by PR B2 for
+    the file's own internal consistency even though the row is no longer merely
+    proposed — `status` has been updated to say so; `registry/signature-algorithms.json`
+    is the one normative copy.
+  - `fixtures/serving/ml-dsa-65-ed25519-hybrid-only/`'s envelope reuses this file's
+    `kcp-valid` vector's `public_key`/`signature` verbatim, over the same
+    byte-identical manifest already committed at `fixtures/serving/clean-signed/`.
 
 ### `vectors/envelope/*.json` — function-level envelope-parsing vectors
 

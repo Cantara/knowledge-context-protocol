@@ -45,6 +45,7 @@ import { createRequire } from "node:module";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderManifest } from "../../../cli/src/render.js";
+import { isAlgorithmImplemented } from "../../../shared/src/signature.js";
 
 // js-yaml is only needed here (render.ts has its own copy, resolved fine via
 // its own ancestry under cli/node_modules); this script's own location has
@@ -66,7 +67,19 @@ interface ExpectedServing {
    *  "trusted", "unknown-key" (verified, no standing) maps to "known",
    *  "absent" maps to "unsigned". */
   signature_tier?: "trusted" | "known" | "unsigned";
+  /** RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2). See
+   *  conformance/README.md "Serving conformance". */
+  requires?: string[];
+  if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
   _note?: string;
+}
+
+function hasRequiredCapabilities(requires: string[] | undefined): boolean {
+  if (!requires) return true;
+  return requires.every((cap) => {
+    const [kind, name] = cap.split(":", 2);
+    return kind === "signature" && isAlgorithmImplemented(name);
+  });
 }
 
 const STATUS_TO_TIER: Record<string, "trusted" | "known" | "unsigned" | "invalid"> = {
@@ -95,7 +108,11 @@ function runScenario(dir: string): void {
   const label = relativeName(dir);
   const manifestPath = join(dir, "knowledge.yaml");
   const keysPath = join(dir, "trusted-keys.yaml");
-  const expected: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const expected: ExpectedServing =
+    hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+      ? raw
+      : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
   const failures: string[] = [];
 
   const result = renderManifest({

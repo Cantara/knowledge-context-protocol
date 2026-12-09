@@ -6,6 +6,8 @@ import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * KCP Signature Algorithm Registry (RFC-0032 S4).
@@ -62,6 +64,67 @@ final class KcpSignatureRegistry {
         return null;
     }
 
+    /**
+     * A construction's actual verification procedure (RFC-0032 S4.4): decode-then-verify
+     * over an already length/prefix-checked key and signature. Mirrors
+     * {@code ConstructionFn} in {@code shared/src/signature.ts} and the {@code _CONSTRUCTIONS}
+     * dict in {@code bridge/python/kcp_mcp/integrity.py}.
+     */
+    @FunctionalInterface
+    private interface ConstructionVerifier {
+        boolean verify(byte[] publicKeyDer, byte[] message, byte[] signature);
+    }
+
+    /**
+     * Closed set of verification procedures a registry row may name (RFC-0032 S4.4). This
+     * is the SINGLE source both {@link #verifyCandidate} (dispatch) and
+     * {@link #isAlgorithmImplemented} (capability detection) read -- not two independently
+     * maintained lists. A construction with no entry here is {@code UNSUPPORTED} no matter
+     * what any row says (RFC-0032 S4.5: "a later RFC may register a row that some runtimes
+     * cannot implement"). RFC-0033 registers a second row, {@code ML-DSA-65-Ed25519} /
+     * construction {@code rfc10073-mldsa-ed25519}, but this PR (Track B, PR B2) adds no
+     * entry for it here: per-language verification is PRs B3-B5. Until then this map
+     * correctly has no entry for it, so {@link #isAlgorithmImplemented} reports it as not
+     * implemented in this runtime.
+     */
+    private static final Map<String, ConstructionVerifier> CONSTRUCTIONS = Map.of(
+            "ed25519-pure", KcpSignatureRegistry::verifyEd25519Pure);
+
+    /**
+     * Capability detection (RFC-0033 S4.5). "Implemented in the current runtime" MUST come
+     * from a known-answer self-test, never from a version check or from whether a key merely
+     * imports (S4.5's two Node builds that import an ML-DSA key fine and still get
+     * verification wrong, in opposite directions) -- and never from "the dispatch switch/map
+     * has a case for the construction name" alone being hand-duplicated into a second list,
+     * since that second list can drift from what actually dispatches. A construction
+     * registers its self-test here as a zero-arg supplier returning true only if every one
+     * of its known-answer vectors comes out the way S4.5 requires. A construction with an
+     * entry in {@link #CONSTRUCTIONS} but no self-test here (every one today) needs nothing
+     * further -- true for {@code ed25519-pure} on every supported JDK, so EdDSA needs no
+     * self-test to stay mandatory-to-implement (RFC-0032 S4.5). Mirrors
+     * {@code CONSTRUCTION_SELF_TESTS} in {@code shared/src/signature.ts} and
+     * {@code _CONSTRUCTION_SELF_TESTS} in {@code bridge/python/kcp_mcp/integrity.py}.
+     *
+     * <p>Deliberately generic, not a per-algorithm hardcoded skip list: the PR that wires
+     * {@code rfc10073-mldsa-ed25519} into {@link #CONSTRUCTIONS} (B3) makes
+     * {@link #isAlgorithmImplemented} start reporting it as implemented with no change to
+     * any fixture or caller -- the capability-gated serving fixtures added by this PR (B2)
+     * read exactly this method. If that construction's correctness depends on a JDK/Bouncy
+     * Castle combination that can mis-handle it (the Java analogue of the Node version split
+     * S4.5 documents), B3 registers a self-test here too, so a build that dispatches to it
+     * but gets it wrong is still reported as not implemented.
+     */
+    private static final Map<String, BooleanSupplier> CONSTRUCTION_SELF_TESTS = Map.of();
+
+    static boolean isAlgorithmImplemented(List<AlgorithmRow> table, String algorithm) {
+        AlgorithmRow row = lookup(table, algorithm);
+        if (row == null || !CONSTRUCTIONS.containsKey(row.construction())) {
+            return false;
+        }
+        BooleanSupplier selfTest = CONSTRUCTION_SELF_TESTS.get(row.construction());
+        return selfTest == null || selfTest.getAsBoolean();
+    }
+
     enum VerifyResult {
         /** The row was found, the key/signature encoding matched, and the signature verified. */
         VALID,
@@ -99,14 +162,16 @@ final class KcpSignatureRegistry {
         if (!startsWith(pk, row.spkiPrefix()) || pk.length != row.publicKeyLen() || sig.length != row.signatureLen()) {
             return VerifyResult.INVALID;
         }
-        return switch (row.construction()) {
-            case "ed25519-pure" -> verifyEd25519Pure(pk, message, sig) ? VerifyResult.VALID : VerifyResult.INVALID;
-            default ->
-                // A construction this row names that this runtime does not implement
-                // (RFC-0032 S4.5 "a later RFC may register a row that some runtimes cannot
-                // implement"). Not reachable for the one row this PR registers.
-                VerifyResult.UNSUPPORTED;
-        };
+        ConstructionVerifier verifier = CONSTRUCTIONS.get(row.construction());
+        if (verifier == null) {
+            // A construction this row names that this runtime does not implement
+            // (RFC-0032 S4.5 "a later RFC may register a row that some runtimes cannot
+            // implement"). Not reachable for the one row this PR registers. Same map
+            // {@link #isAlgorithmImplemented} reads -- not a second, independently
+            // maintained dispatch path.
+            return VerifyResult.UNSUPPORTED;
+        }
+        return verifier.verify(pk, message, sig) ? VerifyResult.VALID : VerifyResult.INVALID;
     }
 
     /** Construction {@code ed25519-pure} (RFC-0032 S4.4): RFC 8032 S5.1.7 Ed25519

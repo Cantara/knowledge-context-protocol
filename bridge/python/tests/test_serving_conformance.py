@@ -39,12 +39,28 @@ from kcp import parse
 from mcp.types import ReadResourceRequest, ReadResourceRequestParams
 from pydantic import AnyUrl
 
-from kcp_mcp.integrity import verify_manifest_signature
+from kcp_mcp.integrity import is_algorithm_implemented, verify_manifest_signature
 from kcp_mcp.mapper import project_slug, unit_uri
 from kcp_mcp.server import create_server
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[3] / "conformance" / "fixtures" / "serving"
 SCENARIO_DIRS = sorted(p for p in FIXTURES_ROOT.iterdir() if p.is_dir()) if FIXTURES_ROOT.is_dir() else []
+
+
+def _has_required_capabilities(requires) -> bool:
+    """RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2): `requires` is a
+    list of "signature:<algorithm-name>" strings this runner must implement
+    for the fixture's main expectation to apply; otherwise `if_unsupported`'s
+    outcome applies. Capability comes from is_algorithm_implemented()'s
+    known-answer self-test (RFC-0033 §4.5), never a version/import check or a
+    hardcoded per-language skip list."""
+    if not requires:
+        return True
+    for cap in requires:
+        kind, _, name = cap.partition(":")
+        if kind != "signature" or not is_algorithm_implemented(name):
+            return False
+    return True
 
 
 async def _read_via_handler(server, uri: str):
@@ -62,7 +78,22 @@ async def _read_via_handler(server, uri: str):
 def test_serving_scenario(scenario_dir: Path):
     manifest_path = scenario_dir / "knowledge.yaml"
     keys_path = scenario_dir / "trusted-keys.yaml"
-    expected = json.loads((scenario_dir / "expected.json").read_text())
+    raw_expected = json.loads((scenario_dir / "expected.json").read_text())
+    if_unsupported = raw_expected.get("if_unsupported")
+    if not _has_required_capabilities(raw_expected.get("requires")) and if_unsupported is not None:
+        # if_unsupported may differ from the main expectation only in
+        # server_startup and signature_tier (conformance/README.md); apply it
+        # as an explicit override, not a naive merge, so an absent
+        # signature_tier here means "not checked" rather than silently
+        # falling back to the main expectation's value.
+        expected = dict(raw_expected)
+        expected["server_startup"] = if_unsupported["server_startup"]
+        if "signature_tier" in if_unsupported:
+            expected["signature_tier"] = if_unsupported["signature_tier"]
+        else:
+            expected.pop("signature_tier", None)
+    else:
+        expected = raw_expected
 
     try:
         server = create_server(manifest_path, warn_on_validation=False, keys_path=keys_path)

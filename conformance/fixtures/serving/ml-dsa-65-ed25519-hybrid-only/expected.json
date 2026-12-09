@@ -1,0 +1,13 @@
+{
+  "server_startup": "ok",
+  "signature_tier": "trusted",
+  "reads": {
+    "hashed-doc": "served"
+  },
+  "requires": ["signature:ML-DSA-65-Ed25519"],
+  "if_unsupported": {
+    "server_startup": "refused",
+    "reads": {}
+  },
+  "_note": "RFC-0033 §3.1, §3.5, §5.1: a hybrid-only envelope (no additional_signatures -- the top level itself names ML-DSA-65-Ed25519) signed and allowlisted for conformance-key-pq-1. public_key/signature are vector 'kcp-valid' of conformance/vectors/signature/ml-dsa-65-ed25519.json, over the byte-identical manifest already committed at fixtures/serving/clean-signed/knowledge.yaml. This is the first capability-gated serving fixture for the row RFC-0033 registers: a runner that implements the algorithm (self-test of RFC-0033 §4.5 passes) must reach 'trusted' on the strength of the top-level signature alone, exactly as any other registered, allowlisted, verifying top-level candidate would (RFC-0032 §5.4); a runner that does not -- every runner as of this PR (B2); B3-B5 add per-language verification -- must treat the top level as RFC-0032 §5.1 requires for any algorithm 'not implemented in the current runtime': 'the top level is never skipped', so the manifest is refused at startup, not demoted to 'known' or 'unsigned'. `requires`/`if_unsupported` is the schema PR A2 already defined for exactly this situation (conformance/README.md 'Serving conformance'); this is its first consumer. The runner MUST decide which branch applies by actually invoking its capability self-test (RFC-0033 §4.5) -- never by a hardcoded 'this language doesn't support ML-DSA yet' list -- so this fixture keeps passing, now via the main branch instead of if_unsupported, the moment a per-language PR wires the construction in without this fixture needing to change."
+}

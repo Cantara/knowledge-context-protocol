@@ -77,11 +77,36 @@ def relative_name(p: Path) -> str:
     return s[idx:] if idx >= 0 else s
 
 
+def has_required_capabilities(requires) -> bool:
+    """RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2). See
+    conformance/README.md "Serving conformance". Capability comes from
+    integrity.is_algorithm_implemented()'s known-answer self-test
+    (RFC-0033 §4.5), never a version/import check or a hardcoded
+    per-language skip list."""
+    if not requires:
+        return True
+    for cap in requires:
+        kind, _, name = cap.partition(":")
+        if kind != "signature" or not integrity.is_algorithm_implemented(name):
+            return False
+    return True
+
+
 def run_scenario(dir_path: Path) -> None:
     global passed, failed
     manifest_path = dir_path / "knowledge.yaml"
     keys_path = dir_path / "trusted-keys.yaml"
-    expected = json.loads((dir_path / "expected.json").read_text())
+    raw_expected = json.loads((dir_path / "expected.json").read_text())
+    if_unsupported = raw_expected.get("if_unsupported")
+    if not has_required_capabilities(raw_expected.get("requires")) and if_unsupported is not None:
+        expected = dict(raw_expected)
+        expected["server_startup"] = if_unsupported["server_startup"]
+        if "signature_tier" in if_unsupported:
+            expected["signature_tier"] = if_unsupported["signature_tier"]
+        else:
+            expected.pop("signature_tier", None)
+    else:
+        expected = raw_expected
     failures = []
 
     sig_status = integrity.verify_manifest_signature(manifest_path, keys_path)

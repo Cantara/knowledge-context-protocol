@@ -355,22 +355,25 @@ class TestAlgorithmRegistryTable:
     claims to support.'"""
 
     def test_matches_shared_registry_file(self):
-        shared_rows = json.loads(_REGISTRY_FILE.read_text(encoding="utf-8"))
+        shared_rows = {row["name"]: row for row in json.loads(_REGISTRY_FILE.read_text(encoding="utf-8"))}
         assert shared_rows, f"no rows found at {_REGISTRY_FILE}"
-        assert len(shared_rows) == len(REGISTRY), (
-            "Track A (RFC-0032) registers exactly one row (EdDSA) -- this "
-            "implementation's table must have exactly as many rows as the "
-            "shared file, never more"
-        )
-        for shared_row in shared_rows:
-            name = shared_row["name"]
-            assert name in REGISTRY, f"{name!r} is in the shared registry but not in this implementation's table"
+        # RFC-0032 §4.5: "a test that compares its table, row by row, with
+        # the shared registry file, for every row it claims to support" --
+        # not a whole-file equality. Since RFC-0033 the shared file can have
+        # rows this bridge doesn't (yet) implement (ML-DSA-65-Ed25519, PRs
+        # B3-B5): REGISTRY MAY be a strict subset of the file's rows,
+        # capability-gated, but every row REGISTRY does have MUST be in the
+        # file and byte-identical to it -- no silent divergence on what IS
+        # implemented, and REGISTRY must never claim a row the file doesn't
+        # have (that would be a superset).
+        for name, implemented in REGISTRY.items():
+            assert name in shared_rows, f"{name!r} is in this implementation's table but not in the shared registry"
             implemented_row = {
                 field: value
-                for field, value in REGISTRY[name].items()
+                for field, value in implemented.items()
                 if field not in _REGISTRY_IMPLEMENTATION_ONLY_FIELDS
             }
-            assert implemented_row == shared_row, f"{name!r} row diverges from {_REGISTRY_FILE}"
+            assert implemented_row == shared_rows[name], f"{name!r} row diverges from {_REGISTRY_FILE}"
 
     def test_every_row_has_an_implemented_construction(self):
         # §4.5 / §5.2: an algorithm whose row is registered but whose
