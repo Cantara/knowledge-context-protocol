@@ -47,6 +47,9 @@ interface ExpectedServing {
    *  conformance/README.md "Serving conformance". */
   requires?: string[];
   if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+  /** Added 2026-12-09. See bridge/typescript/tests/serving-conformance.test.ts's
+   *  doc comment. */
+  if_unsupported_runner_family?: "cli" | "bridge";
   _note?: string;
 }
 
@@ -78,8 +81,10 @@ function runScenario(dir: string): void {
   const manifestPath = join(dir, "knowledge.yaml");
   const keysPath = join(dir, "trusted-keys.yaml");
   const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const appliesToThisFamily =
+    raw.if_unsupported_runner_family === undefined || raw.if_unsupported_runner_family === "bridge";
   const expected: ExpectedServing =
-    hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+    !appliesToThisFamily || hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
       ? raw
       : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
   const failures: string[] = [];

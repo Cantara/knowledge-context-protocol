@@ -89,10 +89,32 @@ class ServingConformanceTest {
         return true;
     }
 
+    /**
+     * Added 2026-12-09: {@code if_unsupported_runner_family} ({@code "cli"} or
+     * {@code "bridge"}, absent = every family) says which runner family
+     * {@code if_unsupported} describes. A capability gap can have two different
+     * correct answers (the CLI's pin/origin logic, RFC-0033 §6.5, is CLI-only, so
+     * an unsupporting runtime can refuse for the CLI while every bridge, having
+     * no pin concept, still succeeds via a top-level fallback candidate, or vice
+     * versa) — a runner outside the named family ignores {@code if_unsupported}
+     * and stays on the main expectation regardless of its own capability
+     * support. See ml-dsa-65-ed25519-dual-signed-trusted's expected.json
+     * {@code _note} for the motivating case (caught by the TypeScript bridge's
+     * own Node 20/22 CI run, not by this test, since Bouncy Castle's ML-DSA
+     * support doesn't depend on the JDK version this suite runs under).
+     */
+    private static boolean appliesToThisFamily(JsonNode root) {
+        JsonNode family = root.get("if_unsupported_runner_family");
+        if (family == null || family.isNull()) {
+            return true;
+        }
+        return "bridge".equals(family.asText());
+    }
+
     private static Expected readExpected(Path dir) throws IOException {
         JsonNode root = JSON.readTree(Files.readString(dir.resolve("expected.json")));
         JsonNode effective = root;
-        if (!hasRequiredCapabilities(root.get("requires"))) {
+        if (appliesToThisFamily(root) && !hasRequiredCapabilities(root.get("requires"))) {
             JsonNode ifUnsupported = root.get("if_unsupported");
             if (ifUnsupported != null) {
                 effective = ifUnsupported;

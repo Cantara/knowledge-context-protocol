@@ -75,6 +75,9 @@ interface ExpectedServing {
    *  a fixture that `requires` it always routes them to `if_unsupported`. */
   requires?: string[];
   if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+  /** Added 2026-12-09. See cli/src/serving-conformance.test.ts's doc comment
+   *  and ml-dsa-65-ed25519-dual-signed-trusted/expected.json's `_note`. */
+  if_unsupported_runner_family?: "cli" | "bridge";
   /** PR B9: the origin asserted to `renderManifest` (RFC-0018 §4.1's
    *  `--origin`, "asserted" evidence), instead of this runner's previous
    *  hardcoded `"unknown"`. Default unchanged ("unknown", which — per
@@ -143,8 +146,10 @@ function runScenario(dir: string): void {
   const manifestPath = join(dir, "knowledge.yaml");
   const keysPath = join(dir, "trusted-keys.yaml");
   const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const appliesToThisFamily =
+    raw.if_unsupported_runner_family === undefined || raw.if_unsupported_runner_family === "cli";
   const expected: ExpectedServing =
-    hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+    !appliesToThisFamily || hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
       ? raw
       : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
   const failures: string[] = [];

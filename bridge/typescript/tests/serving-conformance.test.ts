@@ -52,6 +52,18 @@ interface ExpectedServing {
    *  known-answer self-test (RFC-0033 §4.5), never by a hardcoded list. */
   requires?: string[];
   if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+  /** Added 2026-12-09: which runner family `if_unsupported` describes —
+   *  "cli" or "bridge". Absent means every runner family (the schema's
+   *  original, still-default meaning). A capability gap can have two
+   *  different correct answers (the CLI's pin/origin logic, RFC-0033 §6.5,
+   *  is CLI-only, so an unsupporting runtime can refuse for the CLI while
+   *  every bridge — no pin concept — still succeeds via a top-level
+   *  fallback candidate, or vice versa); a runner outside the named family
+   *  ignores `if_unsupported` and is held to the main expectation instead,
+   *  regardless of its own capability support. See this fixture's own
+   *  ml-dsa-65-ed25519-dual-signed-trusted/expected.json `_note` for the
+   *  motivating case (caught by this file's own Node 20/22 run in CI). */
+  if_unsupported_runner_family?: "cli" | "bridge";
 }
 
 /** `requires: ["signature:<name>", ...]` — true only if every named algorithm
@@ -85,8 +97,10 @@ describe("kcp-mcp (TypeScript bridge) — serving conformance (shared fixtures)"
       const manifestPath = join(dir, "knowledge.yaml");
       const keysPath = join(dir, "trusted-keys.yaml");
       const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+      const appliesToThisFamily =
+        raw.if_unsupported_runner_family === undefined || raw.if_unsupported_runner_family === "bridge";
       const expected: ExpectedServing =
-        hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+        !appliesToThisFamily || hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
           ? raw
           : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
 

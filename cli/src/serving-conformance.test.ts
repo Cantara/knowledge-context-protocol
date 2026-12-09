@@ -48,6 +48,19 @@ interface ExpectedServing {
    *  kind, CLI-only — see `hasRequiredCapabilities` below. */
   requires?: string[];
   if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+  /** Added 2026-12-09 (2nd Node 20/22 CI fix round): which runner family
+   *  `if_unsupported` describes — "cli" or "bridge". Absent means "every
+   *  runner family" (the schema's original, still-default meaning). Needed
+   *  because a capability gap can have two different correct answers: the
+   *  CLI's own pin/origin logic (RFC-0033 §6.5, CLI-only) can make it refuse
+   *  on an unsupporting runtime where every bridge, having no pin concept,
+   *  still succeeds (or vice versa) — one shared `if_unsupported` block
+   *  can't hold both answers, so a runner outside the named family ignores
+   *  `if_unsupported` entirely and is held to the main expectation instead,
+   *  regardless of its own capability support. See
+   *  ml-dsa-65-ed25519-dual-signed-trusted/expected.json's `_note` for the
+   *  motivating case. */
+  if_unsupported_runner_family?: "cli" | "bridge";
   /** PR B9: asserted origin for `renderManifest` (default "unknown", same
    *  as before this field existed — "unknown" never matches a `scope`, so
    *  no fixture could exercise RFC-0033 §6 scope pinning without it). The
@@ -105,8 +118,10 @@ describe("kcp render — serving conformance (shared fixtures)", () => {
       const manifestPath = join(dir, "knowledge.yaml");
       const keysPath = join(dir, "trusted-keys.yaml");
       const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+      const appliesToThisFamily =
+        raw.if_unsupported_runner_family === undefined || raw.if_unsupported_runner_family === "cli";
       const expected: ExpectedServing =
-        hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+        !appliesToThisFamily || hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
           ? raw
           : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
 

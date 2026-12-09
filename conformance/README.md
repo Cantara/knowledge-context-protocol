@@ -225,6 +225,19 @@ Each scenario is a directory under `fixtures/serving/<scenario-name>/` containin
     `signature_tier`, never in `reads` (a fixture whose `reads` would differ between a
     supporting and a non-supporting runner tests two different things and should be
     two fixtures).
+  - `if_unsupported_runner_family` (optional, `"cli" | "bridge"`, added 2026-12-09) —
+    which runner family `if_unsupported` describes; absent means every family (the
+    original, still-default meaning). A capability gap can have two different correct
+    answers: the CLI's own pin/origin logic (§6.5) is CLI-only, so an unsupporting
+    runtime can make the CLI refuse while every bridge — no pin concept, so it falls
+    back to an independently-valid top-level candidate instead — still succeeds, or vice
+    versa. One shared `if_unsupported` block can't hold both answers, so a runner
+    outside the named family ignores `if_unsupported` entirely and is held to the main
+    expectation instead, regardless of its own capability support. See
+    `ml-dsa-65-ed25519-dual-signed-trusted/expected.json`'s `_note` below for the fixture
+    that needed this and why; all seven `requires`/`if_unsupported` consumers (the CLI's
+    and TypeScript bridge's standalone runner and test file, the Python bridge's
+    standalone runner and test file, and Java's `ServingConformanceTest`) read it.
 
   All three fields are optional and absent from every fixture already committed
   before this PR and from every fixture this PR adds; omitting them means exactly
@@ -632,7 +645,12 @@ no existing `fixtures/serving/` coverage:
   ignore them; their `SignatureStatus` has no equivalent), assert the render output
   RFC-0033 §9 specifies directly, rather than only the tier every runner can observe:
   `trust_quantum_safe_pinned` (checked against `trust.quantum_safe_pinned`) and
-  `trust_signature_algorithm` (checked against `trust.signature.algorithm`).
+  `trust_signature_algorithm` (checked against `trust.signature.algorithm`). On an
+  unsupporting runtime, this fixture's `if_unsupported` targets the CLI only
+  (`if_unsupported_runner_family: "cli"`, added 2026-12-09 — see "Serving
+  conformance" above and the fixture's own `_note` for why: every bridge keeps
+  succeeding via the top-level `EdDSA` candidate regardless of ML-DSA support,
+  since bridges have no pin/origin concept to make them refuse).
 - **`ml-dsa-65-ed25519-cross-language-roundtrip`** — Track B's single most important
   cross-language proof point, and the one gap B3–B5 each individually left open: every
   prior hybrid test verified either a hand-built vector or a signature made by that
