@@ -479,6 +479,18 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
     expect(vectorFile.vectors.length).toBe(26);
     const defaultRow = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519")!;
     const defaultContext = (defaultRow.params as { context: string }).context;
+    // RFC-0033 §4.5/§12.1: on a runtime whose self-test reports this
+    // construction as not implemented (Node < 24.8 — §12.1 names 22.23.5
+    // and 20.20.2 explicitly), real verification is categorically
+    // impossible: `verifyCandidate` must short-circuit to "unsupported" for
+    // every one of these 26 vectors, never attempt the cryptography and
+    // never answer "verified" or "failed" for any of them (that would mean
+    // a real crypto verdict came from a backend the self-test just said
+    // can't be trusted). This branch is itself the regression test for the
+    // gap found on CI's Node 22 job: self-test said "not implemented",
+    // `verifyCandidate` tried anyway, and a validly-signed vector ('kcp-
+    // valid') came back "failed" instead of "unsupported".
+    const implemented = isAlgorithmImplemented("ML-DSA-65-Ed25519");
 
     for (const v of vectorFile.vectors) {
       const message = Buffer.from(v.message_b64, "base64");
@@ -507,6 +519,12 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
           : [{ ...defaultRow, params: { ...defaultRow.params, context } }];
 
       const result = verifyCandidate(table, candidate, message);
+      if (!implemented) {
+        expect(result, `vector '${v.name}': not implemented on this runtime, so this must be 'unsupported'`).toBe(
+          "unsupported"
+        );
+        continue;
+      }
       expect(result === "verified", `vector '${v.name}': expected ${v.expect}, got '${result}'`).toBe(
         v.expect === "valid"
       );
@@ -527,6 +545,16 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
         message
       );
 
+    if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
+      // Not implemented on this runtime (RFC-0033 §4.5): every candidate is
+      // categorically "unsupported" — not a partial, OR-like crypto verdict
+      // on any of them, valid or damaged alike.
+      expect(verify(kcpValid)).toBe("unsupported");
+      expect(verify(mldsaHalfFlipped)).toBe("unsupported");
+      expect(verify(edHalfFlipped)).toBe("unsupported");
+      return;
+    }
+
     // Control: the unmodified vector verifies — proves the two mutated
     // vectors below fail *because* of the mutation, not for some other
     // reason (wrong key, wrong message, ...).
@@ -545,6 +573,14 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
     const sig = { key_id: "pq-1", algorithm: v.algorithm, public_key: v.public_key, signature: v.signature };
 
     const result = verifyEnvelope(message, Buffer.from(JSON.stringify(sig)));
+    if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
+      // §5.2: the top-level candidate is never skipped — an unimplemented
+      // top-level algorithm is "failed", not silently "verified" and not
+      // recorded as unsupported (that status only applies to an additional
+      // candidate the loop can legitimately skip).
+      expect(result.outcome).toBe("failed");
+      return;
+    }
     expect(result.outcome).toBe("verified");
     if (result.outcome !== "verified") return;
     expect(result.candidates).toHaveLength(1);
@@ -558,7 +594,7 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
     ).toBe(true);
   });
 
-  it("a damaged additional (non-top-level) ML-DSA-65-Ed25519 candidate is 'failed', never silently dropped (RFC-0032 §6.3)", () => {
+  it("a damaged additional (non-top-level) ML-DSA-65-Ed25519 candidate is 'failed' when implemented, or honestly 'unsupported' when it is not — never silently dropped either way (RFC-0032 §6.3)", () => {
     const kcpValid = vectorFile.vectors.find((v) => v.name === "kcp-valid")!;
     const mldsaHalfFlipped = vectorFile.vectors.find((v) => v.name === "kcp-mldsa-half-flipped")!;
     const message = Buffer.from(kcpValid.message_b64, "base64");
@@ -581,6 +617,16 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
       ],
     };
     const result = verifyEnvelope(message, Buffer.from(JSON.stringify(envelope)));
+    if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
+      // RFC-0032 §5.1/§6.3: a runtime that cannot run this construction at
+      // all treats the additional candidate as unsupported-and-surfaced,
+      // never as "implemented and failing" — the valid top-level EdDSA
+      // candidate alone carries the envelope to "verified".
+      expect(result.outcome).toBe("verified");
+      if (result.outcome !== "verified") return;
+      expect(result.unsupported).toEqual([{ key_id: "pq-1", algorithm: "ML-DSA-65-Ed25519" }]);
+      return;
+    }
     expect(result.outcome).toBe("failed");
   });
 });

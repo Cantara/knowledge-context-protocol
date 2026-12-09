@@ -1590,6 +1590,11 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
     expect(vectorFile.vectors.length).toBe(26);
     const defaultRow = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519")!;
     const defaultContext = (defaultRow.params as { context: string }).context;
+    // RFC-0033 §4.5/§12.1: not implemented here (Node < 24.8 — §12.1 names
+    // 22.23.5 and 20.20.2 explicitly) means every vector is categorically
+    // "unsupported"; see the equivalent bridge/typescript test for the full
+    // rationale and for the CI-Node-22 gap this guards against.
+    const implemented = isAlgorithmImplemented("ML-DSA-65-Ed25519");
 
     for (const v of vectorFile.vectors) {
       const message = Buffer.from(v.message_b64, "base64");
@@ -1608,6 +1613,12 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
           : [{ ...defaultRow, params: { ...defaultRow.params, context } }];
 
       const result = verifyCandidate(table, candidate, message);
+      if (!implemented) {
+        expect(result, `vector '${v.name}': not implemented on this runtime, so this must be 'unsupported'`).toBe(
+          "unsupported"
+        );
+        continue;
+      }
       expect(result === "verified", `vector '${v.name}': expected ${v.expect}, got '${result}'`).toBe(
         v.expect === "valid"
       );
@@ -1626,6 +1637,13 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
         { key_id: "x", algorithm: v.algorithm, public_key: v.public_key, signature: v.signature },
         message
       );
+
+    if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
+      expect(verify(kcpValid)).toBe("unsupported");
+      expect(verify(mldsaHalfFlipped)).toBe("unsupported");
+      expect(verify(edHalfFlipped)).toBe("unsupported");
+      return;
+    }
 
     expect(verify(kcpValid)).toBe("verified");
     expect(verify(mldsaHalfFlipped)).toBe("failed");

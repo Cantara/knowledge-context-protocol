@@ -27,7 +27,13 @@
 // option correctly (RFC-0033 §4.5, §12.1); on an older Node the construction
 // is still correct code — it is exercised directly by unit tests — but the
 // load-time self-test below makes `isAlgorithmImplemented` report `false`
-// for it there, never a crash and never a false accept.
+// for it there, never a crash and never a false accept. `verifyCandidate`'s
+// dispatch (below) consults the same self-test through
+// `isConstructionImplemented` before it runs any construction, so "not
+// implemented here" always surfaces as "unsupported" (RFC-0032 §5.1/§6.3),
+// never as a spurious "failed" on real, validly-signed vectors (CI's Node 22
+// job, OpenSSL 3.5.9, found exactly this gap: the self-test already said
+// "not implemented" correctly, but nothing downstream was asking it).
 
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 
@@ -367,23 +373,40 @@ const CONSTRUCTION_SELF_TESTS: Record<string, () => boolean> = {
 
 const capabilityCache = new Map<string, boolean>();
 
-/** True if `algorithm` is a registered name whose construction this runtime
- *  can actually run, per the self-test of RFC-0033 §4.5. Memoized: the
- *  self-test (when one exists) runs at most once per process. */
-export function isAlgorithmImplemented(algorithm: string): boolean {
-  const cached = capabilityCache.get(algorithm);
+/**
+ * True if `construction` (a `CONSTRUCTIONS` key, e.g. `rfc10073-mldsa-ed25519`)
+ * is one this runtime can actually run, per the self-test of RFC-0033 §4.5.
+ * Memoized by construction name, not by algorithm/row name: the self-test
+ * result is a property of the construction's code running against *this*
+ * process's crypto backend, and — per the comment on `CONSTRUCTION_SELF_TESTS`
+ * above — a later row that reuses an existing construction shares its
+ * existing self-test outcome with no new entry needed. Keying by construction
+ * also means this is correct for a caller-supplied test table whose row name
+ * isn't in `REGISTRY` at all (e.g. `dispatch-synthetic-row.json`'s
+ * `X-KCP-TEST`): what matters is which construction the row names, never
+ * whether that exact row name happens to appear in the production registry.
+ *
+ * This is the single gate every verification path must pass through before
+ * it runs real cryptography — `isAlgorithmImplemented` below and
+ * `verifyCandidate`'s dispatch both call this, so neither can observe a
+ * different answer than the other for the same construction.
+ */
+function isConstructionImplemented(construction: string): boolean {
+  const cached = capabilityCache.get(construction);
   if (cached !== undefined) return cached;
 
-  const row = REGISTRY.find((r) => r.name === algorithm);
-  let result: boolean;
-  if (!row || !CONSTRUCTIONS[row.construction]) {
-    result = false;
-  } else {
-    const selfTest = CONSTRUCTION_SELF_TESTS[row.construction];
-    result = selfTest ? selfTest() : true;
-  }
-  capabilityCache.set(algorithm, result);
+  const selfTest = CONSTRUCTION_SELF_TESTS[construction];
+  const result = selfTest ? selfTest() : true;
+  capabilityCache.set(construction, result);
   return result;
+}
+
+/** True if `algorithm` is a registered name whose construction this runtime
+ *  can actually run, per the self-test of RFC-0033 §4.5. */
+export function isAlgorithmImplemented(algorithm: string): boolean {
+  const row = REGISTRY.find((r) => r.name === algorithm);
+  if (!row || !CONSTRUCTIONS[row.construction]) return false;
+  return isConstructionImplemented(row.construction);
 }
 
 export type CandidateResult = "verified" | "failed" | "unsupported";
@@ -417,7 +440,18 @@ export function verifyCandidate(
   const row = table.find((r) => r.name === candidate.algorithm);
   if (!row) return "unsupported";
   const construction = CONSTRUCTIONS[row.construction];
-  if (!construction) return "unsupported";
+  // RFC-0033 §4.5: a row's construction being present in `CONSTRUCTIONS` is
+  // not the same question as whether THIS runtime can actually run it
+  // correctly — that is decided only by the construction's own known-answer
+  // self-test (`isConstructionImplemented`), never by key import succeeding
+  // or a version check (§4.5's two Node builds that import an ML-DSA key
+  // fine and still get verification wrong in opposite ways). Skipping this
+  // check here was the gap: the self-test already answered "not implemented"
+  // correctly on such a runtime, but nothing downstream of it consulted that
+  // answer, so a real vector was attempted anyway and came back "failed"
+  // instead of "unsupported" — fatal for an additional candidate (RFC-0032
+  // §5.1/§6.3) that should instead have been recorded and skipped.
+  if (!construction || !isConstructionImplemented(row.construction)) return "unsupported";
 
   let pk: Buffer;
   let sig: Buffer;
