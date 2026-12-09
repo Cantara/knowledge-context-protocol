@@ -1824,6 +1824,45 @@ describe("RFC-0033 §7.1: policy.require_quantum_safe (render)", () => {
     expect(doc.trust.reason).toBe("signature_not_quantum_safe");
   });
 
+  it(
+    "combines with the RFC-0019 C13 origin-evidence cap instead of overwriting it: both warnings " +
+      "and both reason codes survive when derived origin evidence AND a non-quantum-safe " +
+      "determining signature apply to the same render (regression for the cap-collision bug)",
+    () => {
+      const manifestPath = writeManifest(MINIMAL_MANIFEST);
+      const pub = signManifest(manifestPath, "cantara-org-2026");
+      const keysPath = writeAllowlistDoc({
+        keys: [
+          { key_id: "cantara-org-2026", algorithm: "EdDSA", public_key: pub,
+            scope: { domains: ["github.com/testorg/pqc-cap-collision"] } },
+        ],
+        policy: { require_quantum_safe: true },
+      });
+      execFileSync("git", ["-C", dir, "init", "-q"], { stdio: "ignore" });
+      execFileSync(
+        "git",
+        ["-C", dir, "remote", "add", "origin", "https://github.com/testorg/pqc-cap-collision.git"],
+        { stdio: "ignore" }
+      );
+
+      // No --origin: evidence is derived (RFC-0019 C13), and the only
+      // signature is EdDSA under policy.require_quantum_safe (RFC-0033
+      // §7.1) — both caps apply to this single render.
+      const result = renderManifest({ manifestPath, keysPath });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const doc = yaml.load(result.text) as Record<string, any>;
+      expect(doc.trust.tier).toBe("known");
+      expect(doc.trust.origin_evidence).toBe("derived");
+      // Neither reason code was silently dropped by the other.
+      expect(doc.trust.reason).toContain("origin_evidence_derived");
+      expect(doc.trust.reason).toContain("signature_not_quantum_safe");
+      // Both operator-facing warnings survive, not just one of them.
+      expect(result.warnings.some((w) => w.includes("origin evidence is derived"))).toBe(true);
+      expect(result.warnings.some((w) => w.includes("policy.require_quantum_safe"))).toBe(true);
+    }
+  );
+
   it("does not cap when the determining candidate is quantum-safe", () => {
     const skip = !isAlgorithmImplemented("ML-DSA-65-Ed25519");
     if (skip) return;

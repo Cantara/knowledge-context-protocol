@@ -258,10 +258,14 @@ interface TierDecision {
   algorithm?: string;
   keySource?: string;
   reason?: string;
-  /** RFC-0019 §4.2 ("origin_evidence_derived") or RFC-0033 §7.1
+  /** RFC-0019 §4.2 ("origin_evidence_derived") and/or RFC-0033 §7.1
    *  ("signature_not_quantum_safe"): trusted conditions met, escalation
-   *  withheld for a named reason. */
-  capped?: string;
+   *  withheld for one or more named reasons. The two caps are independent
+   *  (one is per-origin evidence, the other is a global policy setting)
+   *  and can both apply to the same render, so this is a list rather than
+   *  a single value — never let a later cap silently overwrite an earlier
+   *  one here. */
+  capped?: string[];
   /** Every other candidate the envelope carried (RFC-0032 §8, RFC-0033 §9),
    *  in envelope order. Absent/empty when there was only one candidate. */
   additional?: AdditionalSignatureInfo[];
@@ -562,7 +566,7 @@ function computeTier(
     result = {
       tier: "known", pinned, quantumSafePinned, status: "valid",
       keyId: determining.key_id, algorithm: determining.algorithm,
-      keySource: "allowlist", capped: "origin_evidence_derived",
+      keySource: "allowlist", capped: ["origin_evidence_derived"],
       ...(additional.length ? { additional } : {}),
     };
   } else {
@@ -579,7 +583,13 @@ function computeTier(
   // candidate is always quantum-safe by this point, so this never fires
   // for one — the pin and the policy cap cannot disagree with each other).
   if (requireQuantumSafe && !isQuantumSafe(determining)) {
-    result = { ...result, tier: "known", capped: "signature_not_quantum_safe" };
+    // Append, never overwrite: the RFC-0019 §4.2 origin-evidence cap above
+    // and this RFC-0033 §7.1 policy cap are independent and can both apply
+    // to the same render (derived origin evidence AND a non-quantum-safe
+    // determining signature). Clobbering `capped` here would silently
+    // discard the origin-evidence cap reason, which renderWarnings below
+    // would then never report.
+    result = { ...result, tier: "known", capped: [...(result.capped ?? []), "signature_not_quantum_safe"] };
   }
   return result;
 }
@@ -634,12 +644,19 @@ export function renderManifest(options: RenderOptions): RenderResult {
   let tier = trust.tier;
 
   const warnings: string[] = [];
-  if (trust.capped === "origin_evidence_derived") {
+  // Independent checks, not if/else-if: both caps can apply to the same
+  // render (derived origin evidence AND a non-quantum-safe determining
+  // signature under policy.require_quantum_safe), and an operator needs
+  // both warnings to understand why trusted was withheld — an EdDSA-only
+  // signature from derived evidence under the policy is not the same
+  // situation as either cap alone.
+  if (trust.capped?.includes("origin_evidence_derived")) {
     warnings.push(
       "trusted tier withheld: origin evidence is derived from the checkout's own git config (RFC-0019 C13). " +
         "Pass --origin from the component that cloned the repository, or --allow-derived-origin to accept the relocation risk."
     );
-  } else if (trust.capped === "signature_not_quantum_safe") {
+  }
+  if (trust.capped?.includes("signature_not_quantum_safe")) {
     warnings.push(
       "trusted tier withheld: policy.require_quantum_safe is set in the allowlist and the signature " +
         "that determines the tier is not quantum-safe (RFC-0033 §7.1)."
@@ -1093,7 +1110,9 @@ export function renderManifest(options: RenderOptions): RenderResult {
       // "A consumer that expects a pin and sees the field missing is
       // reading the output of a renderer that predates this RFC."
       quantum_safe_pinned: trust.quantumSafePinned,
-      ...(trust.capped ? { reason: trust.capped } : {}),
+      // Joined, not just the first: when both caps apply (see computeTier),
+      // `reason` must name both rather than silently dropping one of them.
+      ...(trust.capped?.length ? { reason: trust.capped.join(",") } : {}),
       ...(options.corroboration
         ? { corroboration: { url: options.corroboration.url, result: options.corroboration.result } }
         : {}),
