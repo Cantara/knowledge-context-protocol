@@ -10,6 +10,82 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [0.34.0] — 2026-12-09 — Hybrid post-quantum signature registration (RFC-0033, Track B, final)
+
+**Tooling version:** `0.34.0` | **Prior:** `0.33.0` (2026-12-08). **Spec version (`kcp_version`)
+bumped to `"0.34"`** — a version-lockstep side effect of this release's tooling minor bump, the
+same pattern `[0.33.0]` explains under "Why `kcp_version` bumped": this release adds no new
+manifest field.
+
+Promotes [RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md) (drafted and
+implemented across PRs B2–B9 earlier this cycle) from RFC text into SPEC.md §3.2, §16.2, a
+revised §16.2a and new §16.2b, and closes out RFC-0033's own Track B implementation series —
+the same promotion pattern Track A's A7 (#272) used for RFC-0032.
+
+### What changed
+
+- **A second registered signature algorithm: `ML-DSA-65-Ed25519`.** The KCP Signature Algorithm
+  Registry (SPEC.md §16.2a) gains the RFC 10073 composite `id-MLDSA65-Ed25519-SHA512` —
+  optional for verifiers, and the first algorithm in the registry with `quantum_safe: true`. A
+  signature is valid only if its ML-DSA-65 component **and** its Ed25519 component both verify.
+  New conformance clause **C26** (composite verification, including the known-answer self-test
+  that decides whether a runtime can verify it).
+- **The quantum-safe pin (new SPEC.md §16.2b).** An allowlist entry naming a quantum-safe
+  algorithm with a `scope` now makes every origin that scope covers require a verified
+  quantum-safe signature with allowlist standing — an `EdDSA`-only manifest from such an origin
+  is `failed`, never `known` or `unsigned`. New conformance clause **C27**.
+- **`policy.require_quantum_safe` (allowlist file).** An optional, global cap: when `true`, any
+  manifest whose determining signature is not quantum-safe is held at `known`. New conformance
+  clause **C28**.
+- **The determining-candidate rule changes (SPEC.md §16.2a).** In a dual-signed envelope, a
+  verified quantum-safe candidate with allowlist standing now determines the tier ahead of the
+  top-level candidate. For every envelope with no quantum-safe candidate — every manifest signed
+  before this release — the result is unchanged.
+- **`EdDSA` is unaffected.** It remains mandatory to implement, remains the only algorithm `kcp
+  sign` produces by default, and every existing `EdDSA` signature and allowlist entry verifies to
+  the exact same tier as before. `policy.require_quantum_safe` defaults to `false` and the
+  quantum-safe pin only applies where a consumer has deliberately allowlisted a quantum-safe key
+  with a `scope`.
+- **Render output gains `trust.quantum_safe_pinned` and `trust.signature.quantum_safe`**, and the
+  Track A gap where the CLI silently dropped unsupported `additional_signatures` candidates
+  (named by RFC-0033 §9, closed by Track B PR B7) is fixed: every candidate the envelope carries
+  is now recorded, never silently dropped.
+- **`kcp keygen` and `kcp sign` support the hybrid algorithm** (Track B PRs B6/B6b), including
+  dual signing (`EdDSA` at the top level, the hybrid signature as an additional entry) for a
+  no-flag-day migration path.
+- **Cross-language conformance.** All four runners (TypeScript bridge, CLI, Python bridge, Java
+  bridge) implement real ML-DSA-65+Ed25519 verification (PRs B2–B5, B4), and Track B PR B9 adds
+  shared fixtures proving pin, dual-signed-trust and cross-language round-trip scenarios agree
+  across all of them.
+
+### Why this is a minor bump, not a patch
+
+A new registered algorithm, a new render-output shape, and new CLI commands (`kcp keygen`,
+hybrid `kcp sign`) are more than a patch, and Track A's A7 set the precedent of a minor bump for
+"new registry-based verification mechanism" when no manifest field was added either. The same
+reasoning applies here unchanged.
+
+### Promoted
+
+- RFC-0033 marked **Accepted**, promoted to SPEC.md §3.2, §16.2, §16.2a (revised) and new §16.2b
+  and §16.5 (C26–C28).
+- Amendments applied to RFC-0032 (§4.3, §4.4, §5.4, §14 question 2) and RFC-0018 (§2, §4.1, §4.2,
+  §5.2, §9) and RFC-0019 (§3.3), per RFC-0033 §16's own list, the same deferred-amendment pattern
+  RFC-0032 used for its own Track A promotion.
+
+### Tooling
+
+- Version strings bumped to `0.34.0` (a minor bump, as above) across `cli/`, `bridge/typescript/`,
+  `bridge/java/`, `bridge/python/`, `shared/` — `package.json`/`pom.xml`/`pyproject.toml`, the
+  three `package-lock.json` files, `cli.ts`'s help banner, `init.ts`'s `SCAFFOLD_KCP_VERSION`, and
+  `render.ts`'s `RENDERER_VERSION` constant. `knowledge.yaml`'s `kcp_version`, the JSON-schema
+  `kcp_version` enum, and all four validators' `KNOWN_KCP_VERSIONS` sets gained `"0.34"`. No
+  verification code changed in this release; Track B's behavior landed in PRs B2–B9. Not tagged
+  or published here — version numbers only; tagging and publishing remain a separate,
+  human-reviewed release step (see CONTRIBUTING.md).
+
+---
+
 ## [0.33.0] — 2026-12-08 — Signature envelope and algorithm registry (RFC-0032, Track A)
 
 **Tooling version:** `0.33.0` | **Prior:** `0.32.8` (2026-12-08). **Spec version (`kcp_version`)

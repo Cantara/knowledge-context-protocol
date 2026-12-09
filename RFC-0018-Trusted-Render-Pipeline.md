@@ -110,6 +110,8 @@ and listed here so the table can be read as a whole:
 | T10 | Composition include substitution | RFC-0022 |
 | T11 | Rogue representative | RFC-0024 |
 | T12 | Algorithm confusion: the signature envelope declares one algorithm and carries a key or signature for another, or an allowlisted `key_id` is presented with a different algorithm | RFC-0032 |
+| T13 | Signature downgrade: a manifest that carries, or should carry, a quantum-safe signature is presented with only a classical one — the hybrid entry removed from `additional_signatures`, the envelope replaced by an `EdDSA`-only one, or the `.sig` file deleted | RFC-0033 |
+| T14 | Break of the classical algorithm: cryptanalysis of Ed25519, classical or quantum, lets an attacker forge `EdDSA` signatures under a key consumers still allowlist | RFC-0033 |
 
 ### 2.1 Scope boundary: the map versus the territory
 
@@ -309,6 +311,23 @@ been pinned. Consumers with a non-empty allowlist scope SHOULD therefore
 treat unknown-origin manifests as at most `unsigned` with a warning, and
 MAY configure strict mode (`unknown_origin: failed`) to refuse them.
 
+**Quantum-safe pin.** *(Added by
+[RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md) §6.2,
+promoted — Track B, PR B10.)* An allowlist entry whose `algorithm` names
+a quantum-safe registry row (RFC-0032 §4.2, `quantum_safe: true`) and
+which has a `scope` makes every origin that scope covers
+**quantum-safe pinned**, in addition to the ordinary pin above. A
+manifest from a quantum-safe-pinned origin MUST carry a verified
+signature in a quantum-safe algorithm that has allowlist standing
+(RFC-0032 §5.3); if it does not — unsigned, `EdDSA`-only, or any other
+non-quantum-safe case — the tier is `failed`, never `known` or
+`unsigned`. The pin is created by the entry's place in the registry, not
+by what the runtime can verify: a runtime that cannot verify the pinning
+algorithm still sees the pin, and fails. An entry without a `scope`
+creates no pin, as above. The failure reason MUST name the `key_id` of
+the allowlist entry that created the pin, so a pin failure is
+distinguishable from an ordinary broken signature.
+
 ### 4.2 Signature mechanism (RFC-0004 amendment; revised by RFC-0032)
 
 > **Revision note.** This section was rewritten by RFC-0032, now promoted
@@ -342,8 +361,18 @@ consumers and profiles it:
   the public-key encoding, the signature encoding and the signing input.
 - **Mandatory-to-implement algorithm: `EdDSA`** (Ed25519, RFC 8032, pure
   mode, over the signed message). Verifiers MUST support it; producers
-  SHOULD sign with it. It is the only registered algorithm. Existing
-  `EdDSA` signatures remain valid.
+  SHOULD sign with it. Existing `EdDSA` signatures remain valid.
+- **Optional, quantum-safe algorithm: `ML-DSA-65-Ed25519`** *(added by
+  [RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md)
+  §3–§4, promoted — Track B, PR B10)*, the RFC 10073 composite
+  `id-MLDSA65-Ed25519-SHA512`. A signature in this algorithm is valid
+  only if its ML-DSA-65 component **and** its Ed25519 component both
+  verify — a verifier MUST NOT accept when only one component succeeds.
+  It is optional for verifiers: one that does not implement it, or
+  cannot run it in the current runtime, fails closed on it exactly as
+  for any other unregistered or unimplemented algorithm. An allowlist
+  entry naming this algorithm with a `scope` quantum-safe pins the
+  origins that scope covers (§4.1).
 - **Fail closed.** A verifier MUST assign tier `failed` to any envelope
   that is malformed (RFC-0032 §3.3), or whose top-level `algorithm` is
   absent, is not a string, or names an algorithm the verifier does not
@@ -413,12 +442,15 @@ trust:
   tier: trusted             # trusted | known | unsigned   (failed ⇒ no file)
   origin: "github.com/Cantara/lib-pcb"   # input to scope pinning, §4.1
   pinned: true              # an allowlist scope matched this origin
+  quantum_safe_pinned: false   # §4.1's quantum-safe pin; always present
   signature:
     method: jws             # RFC-0004 content_integrity.signing.method
-    algorithm: EdDSA        # MTI profile, §4.2
+    algorithm: EdDSA        # of the candidate that determined the tier, §4.2
+    quantum_safe: false     # that algorithm's registry value
     key_id: "cantara-org-2026"
     key_source: "allowlist:~/.kcp/trusted-keys.yaml"
     status: valid           # valid | unknown-key | absent
+    # additional: [...]     # present only when the envelope carried other candidates
   provenance:               # passed through from trust.provenance (RFC-0004)
     publisher: "Cantara"
     publisher_url: "https://cantara.no"
@@ -470,6 +502,12 @@ sanitization:
     fields_dropped: 5
     fields_quarantined: 3
 ```
+
+*(`trust.signature.additional` specified by RFC-0032 §8; the gap between
+that specification and this renderer — described in RFC-0033 §9 — was
+closed by Track B PR B7. `trust.quantum_safe_pinned` and
+`trust.signature.quantum_safe` added by RFC-0033 §9, promoted — Track B,
+PR B10.)*
 
 All four `stats` counters count **leaf fields** (scalars; an array of
 scalars counts as one), not drop/quarantine *entries* — a single dropped
@@ -630,6 +668,8 @@ determinism (C1) forbids it in the output.
 ```yaml
 # ~/.kcp/trusted-keys.yaml
 version: 1
+policy:                               # optional (RFC-0033 §7.1, promoted — Track B, PR B10)
+  require_quantum_safe: false         # optional, default false — see below
 keys:
   - key_id: "cantara-org-2026"        # joins against the envelope's key_id (§4.2)
     algorithm: EdDSA                   # optional — an entry without it is an EdDSA entry
@@ -638,11 +678,17 @@ keys:
     added: "2026-06-11"
     scope:                             # optional — creates a signing
       domains: ["cantara.no", "github.com/Cantara"]   # expectation, §4.1
+  - key_id: "cantara-org-2027-pq"      # RFC-0033 §8, promoted — Track B, PR B10
+    algorithm: ML-DSA-65-Ed25519       # required for a hybrid key: absent means EdDSA
+    public_key: "MIIH0TAKBggrBgEFBQcGMAOCB8EA…"   # 2676-char canonical base64 of the 2005-byte key
+    scope:                             # scope + quantum-safe algorithm = quantum-safe pin (§4.1)
+      domains: ["github.com/Cantara"]
 ```
 
 *(Example and the next paragraph revised by RFC-0032, now promoted —
 Track A, PR A7. The `algorithm` part of the join is implemented across
-all four verifiers as of PRs A2–A6.)*
+all four verifiers as of PRs A2–A6. The `policy` block and the second
+key extend the example for RFC-0033, promoted — Track B, PR B10.)*
 
 `algorithm` names the registry algorithm the key is allowlisted for
 (RFC-0032 §4); an entry without it is an `EdDSA` entry. A signature
@@ -650,6 +696,21 @@ matches an entry only if `key_id`, `algorithm` and `public_key` are all
 equal. `public_key` is compared as a string and MUST be canonical base64.
 The earlier example also showed `method: jws` in each entry; no
 implementation ever read that field, and it is ignored if present.
+
+A `policy` mapping is optional and, if present, has one defined member,
+`require_quantum_safe` (RFC-0033 §7.1): when `true`, a manifest whose
+determining candidate (RFC-0032 §5.4, as revised by RFC-0033 §5.4) is not
+quantum-safe never tiers above `known`, with
+`reason: signature_not_quantum_safe` — a cap, not a refusal, applying to
+every origin, pinned or not, and leaving unsigned manifests and unknown
+keys unaffected since they were never above `known`. A verifier MUST
+assign `failed` on a `require_quantum_safe` value that is present and not
+boolean, MUST ignore other `policy` members (and SHOULD warn about them),
+and MUST warn on standard error if it does not enforce a
+`require_quantum_safe: true` it reads. There is no per-entry quantum-safe
+opt-in or opt-out: whether an entry is quantum-safe comes from the
+registry row its `algorithm` names, and whether it pins — ordinarily or
+quantum-safely (§4.1) — comes from `scope`.
 
 A `scope` does double duty: it constrains what the key may verify *and*
 pins the listed origins to require signatures (§4.1). An entry without

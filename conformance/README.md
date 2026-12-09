@@ -32,11 +32,12 @@ conformance/
   registry/
     signature-algorithms.json — the KCP Signature Algorithm Registry (RFC-0032 §4):
                  the complete, closed list of `algorithm` names a conforming verifier
-                 may accept in a <manifest>.sig envelope. Currently one row: EdDSA.
+                 may accept in a <manifest>.sig envelope. Two rows: EdDSA and, since
+                 RFC-0033 PR B2, ML-DSA-65-Ed25519.
   vectors/
     signature/  — function-level signature-verification vectors (valid/invalid
                  message+key+signature triples), consumed by a unit test in each
-                 implementation (not yet wired up — see below)
+                 implementation (wired up for both rows as of RFC-0033 PRs B2–B9)
     envelope/   — function-level envelope-parsing vectors (raw, base64-encoded
                  <manifest>.sig byte sequences, valid/malformed), one per RFC-0032
                  §3.3/§6.2 strictness rule

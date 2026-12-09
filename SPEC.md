@@ -1,6 +1,6 @@
 # Knowledge Context Protocol (KCP) Specification
 
-**Version:** 0.33
+**Version:** 0.34
 **Status:** Draft
 **Date:** 2026-07-24
 **Repository:** github.com/cantara/knowledge-context-protocol
@@ -305,8 +305,10 @@ trust:
 envelope, a JSON file at `<manifest>.sig`, over the exact bytes of the
 manifest file (§16.2a). `method: jws` denotes this envelope; it is not
 an RFC 7515 serialization. The envelope's `algorithm` MUST come from the
-KCP Signature Algorithm Registry, in which `EdDSA` (Ed25519) is the only
-entry and is mandatory to implement for verifiers. A verifier MUST
+KCP Signature Algorithm Registry (§16.2a), which has two entries:
+`EdDSA` (Ed25519), mandatory to implement for verifiers, and
+`ML-DSA-65-Ed25519` (a hybrid post-quantum/classical composite, §16.2a),
+optional for verifiers and quantum-safe (§16.2b). A verifier MUST
 reject any algorithm it does not implement and MUST NOT infer the
 algorithm from the key. The `http_signature` method provides
 transport-level integrity for federation fetches but does not
@@ -4526,7 +4528,7 @@ Tiering is consumer-side policy computed over producer-side metadata (§3.2
 | `trusted` | Valid signature in a registered algorithm (§16.2a), key on consumer allowlist, origin within key scope | Rendered units eligible for standing context |
 | `known` | Valid signature in a registered algorithm (§16.2a), key not allowlisted (or allowlisted key outside its scope), **origin not pinned** | Metadata only; agent informed of tier |
 | `unsigned` | No signature, origin not pinned | Metadata only; agent told content is unauthenticated |
-| `failed` | Invalid signature; an unsupported or malformed signature envelope (§16.2a); **or** a manifest from a pinned origin not carrying a valid signature from a key scoped to that origin (whether unsigned, signed by a non-allowlisted key, or signed by an out-of-scope key) | Render refused; nothing emitted |
+| `failed` | Invalid signature; an unsupported or malformed signature envelope (§16.2a); a manifest from a pinned origin not carrying a valid signature from a key scoped to that origin (whether unsigned, signed by a non-allowlisted key, or signed by an out-of-scope key); **or** a manifest from a quantum-safe-pinned origin (§16.2b) not carrying a verified quantum-safe signature with allowlist standing | Render refused; nothing emitted |
 | `unrendered` | *(pseudo-tier)* Federated manifest not yet rendered | Pointer only; no content, no traversal |
 
 The consumer allowlist (`~/.kcp/trusted-keys.yaml`) maps `key_id` to public keys, each with
@@ -4614,15 +4616,20 @@ algorithms a conforming verifier may accept; a name that is not a row MUST be re
 verifier MUST NOT infer the algorithm from the key material or substitute one algorithm for
 another.
 
-| `name` | Requirement | `public_key` after base64 decoding | `signature` after base64 decoding | Verification |
-|--------|-------------|-------------------------------------|------------------------------------|---------------|
-| `EdDSA` | Mandatory to implement for verifiers | exactly 44 bytes: `302a300506032b6570032100` followed by the 32-byte key | exactly 64 bytes | Ed25519 per RFC 8032 §5.1.7, pure mode (no context, no pre-hash) |
+| `name` | Requirement | `quantum_safe` | `public_key` after base64 decoding | `signature` after base64 decoding | Verification |
+|--------|-------------|-----------------|-------------------------------------|------------------------------------|---------------|
+| `EdDSA` | Mandatory to implement for verifiers | `false` | exactly 44 bytes: `302a300506032b6570032100` followed by the 32-byte key | exactly 64 bytes | Ed25519 per RFC 8032 §5.1.7, pure mode (no context, no pre-hash) |
+| `ML-DSA-65-Ed25519` | Optional for verifiers | `true` | exactly 2005 bytes: `308207d1300a06082b06010505070630038207c100` followed by the 1952-byte ML-DSA-65 public key and the 32-byte Ed25519 public key | exactly 3373 bytes: the 3309-byte ML-DSA-65 signature followed by the 64-byte Ed25519 signature | Composite ML-DSA per RFC 10073 §3.3 (RFC-0033 §4): verifies only if the ML-DSA-65 component **and** the Ed25519 component both verify, over a message representative bound to the application context `KCP-MANIFEST-SIG-V1` |
+
+*(Second row and `quantum_safe` behavior added by
+[RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md), promoted — Track B, PR B10.)*
 
 An implementation keeps the registry as a constant table in its own code — never loaded from disk
 or network at run time — confirms the key and signature encoding before attempting cryptographic
 verification, and treats every error its cryptographic library raises during these steps as a
-failed verification, not an unhandled error. A later RFC may register further rows; `EdDSA`
-(Ed25519) remains the only entry under this version.
+failed verification, not an unhandled error. `quantum_safe` is a property of the row, set by the
+RFC that registers it and identical in every implementation; it drives the quantum-safe pin and
+policy of §16.2b. A later RFC may register further rows.
 
 **Allowlist binding.** A verified candidate has allowlist standing only if the consumer allowlist
 contains an entry whose `key_id`, `algorithm` (an entry without `algorithm` is read as an `EdDSA`
@@ -4630,9 +4637,12 @@ entry) and `public_key` all equal the candidate's, compared as strings; in the r
 must also have no `scope` or a scope covering the manifest's origin (§16.2). An entry missing
 `key_id` or `public_key`, or whose `algorithm` is present but not a registered name, matches
 nothing — a verifier SHOULD warn about the latter. The candidate that determines the tier is the
-first candidate, in envelope order with the top level first, that has allowlist standing; if none
-has, it is the top-level candidate, and this choice is part of the render's determinism contract
-(C1).
+first verified candidate, in envelope order with the top level first, that has allowlist standing
+and whose algorithm is quantum-safe (§16.2b); if there is no such candidate, it is the first
+candidate, in envelope order with the top level first, that has allowlist standing, or the
+top-level candidate if none has — and this choice is part of the render's determinism contract
+(C1). *(The quantum-safe-first rule was added by RFC-0033 §5.4, promoted — Track B, PR B10; for an
+envelope with no verified quantum-safe candidate the result is unchanged.)*
 
 **Additional signatures.** `additional_signatures` lets one envelope carry more than one signature
 over the same manifest bytes, so a producer can add a signature under a new key without breaking
@@ -4648,7 +4658,45 @@ same way, and the tier is `failed` if any of them fails. An entry whose algorith
 not implement is recorded as unsupported and surfaced — in render output or as a bridge warning —
 never silently dropped, and it never contributes to the tier.
 
-**Conformance:** C23–C25 — see §16.5.
+**Conformance:** C23–C26 — see §16.5.
+
+### 16.2b Quantum-safe pin and policy (RFC-0033)
+
+Promoted from [RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md). `quantum_safe`
+(§16.2a) is a property of a registry row, set by the RFC that registers it and identical in every
+implementation: a row is quantum-safe if a valid signature under it cannot be forged by an
+attacker who can break every classical component of the row — including with a quantum computer —
+as long as the row's post-quantum component and its pre-hash hold. `EdDSA` is `false`;
+`ML-DSA-65-Ed25519` is `true` because its construction (§16.2a) requires the ML-DSA-65 component
+to verify.
+
+**Quantum-safe pin.** An allowlist entry whose `algorithm` names a quantum-safe registry row and
+which has a `scope` (§16.2) makes every origin that scope covers **quantum-safe pinned**, in
+addition to the ordinary pin. A manifest from a quantum-safe-pinned origin MUST carry a verified
+signature in a quantum-safe algorithm that has allowlist standing (§16.2a); if it does not —
+including when it carries no signature at all, or only a signature in a non-quantum-safe algorithm
+such as `EdDSA` — the tier is `failed`, never `known` or `unsigned`. The pin is created by the
+entry's place in the registry, not by what the runtime can verify: a runtime that cannot verify
+the pinning algorithm still sees the pin, and fails. An entry without a `scope` creates no pin. The
+reason for a pin-caused `failed` tier MUST name the `key_id` of the allowlist entry that created
+the pin, so it is distinguishable from an ordinary broken signature.
+
+`trust.quantum_safe_pinned` (§16.2a's render output) records whether this rule was evaluated;
+`false` means it was evaluated and no pin applied. Its absence means the renderer predates this
+section.
+
+**`policy.require_quantum_safe`.** An optional top-level `policy` mapping in the allowlist file
+(§9), with one defined member: `require_quantum_safe` (boolean, default `false`). When `true`, a
+manifest whose determining candidate (§16.2a) is not quantum-safe never tiers above `known`, with
+`reason: signature_not_quantum_safe` — a cap, in the manner of C13 and C22, not a refusal: it
+applies to every origin, pinned or not, and leaves unsigned manifests and unknown keys unaffected
+because they were never above `known`. A value that is present and not a boolean is a
+configuration error: the verifier MUST assign `failed` and MUST NOT guess. A verifier MUST ignore
+other members of `policy` and SHOULD warn about them, and MUST warn on standard error if it reads
+a `require_quantum_safe: true` that it does not enforce (as a bridge, which does not apply scope
+pinning or this policy at all today, would).
+
+**Conformance:** C27–C28 — see §16.5.
 
 ### 16.3 Sanitization
 
@@ -4685,7 +4733,7 @@ minimum trigger `on_failure: warn` (§3.6). Pinning applies per-edge.
 
 ### 16.5 Renderer conformance
 
-A conforming renderer satisfies C1–C10 (RFC-0018), C11–C14 (RFC-0019, v0.18), C15 (RFC-0020, v0.19), C16 (v0.20), C17 (RFC-0022, v0.21), C18 (RFC-0021, v0.21), C19–C21 (RFC-0004/0002, v0.22), C22 (RFC-0024, v0.26), and C23–C25 (RFC-0032, v0.33):
+A conforming renderer satisfies C1–C10 (RFC-0018), C11–C14 (RFC-0019, v0.18), C15 (RFC-0020, v0.19), C16 (v0.20), C17 (RFC-0022, v0.21), C18 (RFC-0021, v0.21), C19–C21 (RFC-0004/0002, v0.22), C22 (RFC-0024, v0.26), C23–C25 (RFC-0032, v0.33), and C26–C28 (RFC-0033, v0.34):
 
 - **C1–C10** (RFC-0018): determinism (C1), fail-closed emission (C2), schema-only output (C3),
   no `load_eligible: true` on executable/service/unknown kinds — nor on a `kind: skill` unit
@@ -4777,6 +4825,26 @@ A conforming renderer satisfies C1–C10 (RFC-0018), C11–C14 (RFC-0019, v0.18)
   top-level `EdDSA` envelope and only in the shape of §16.2a; verifies every candidate it
   implements and assigns `failed` if any of those fails; records, and never silently ignores,
   candidates it does not implement.
+- **C26** (RFC-0033, composite verification). For `ML-DSA-65-Ed25519`: confirms the registry's
+  key and signature encoding; rebuilds the message representative exactly as RFC-0033 §4.1
+  defines it, with the application context `KCP-MANIFEST-SIG-V1`; accepts only if the ML-DSA-65
+  component verifies with the algorithm's Label as its primitive context **and** the Ed25519
+  component verifies; rejects a component presented alone, a signature made under another or an
+  empty application context, an ML-DSA component made under a context other than the Label, and
+  a signature for another parameter set. Treats the algorithm as implemented in the current
+  runtime only when the RFC-0033 §4.5 known-answer self-test passes.
+- **C27** (RFC-0033, quantum-safe pin). Wherever it applies scope pinning: treats an origin
+  covered by the scope of an allowlist entry whose algorithm is quantum-safe as quantum-safe
+  pinned (§16.2b); assigns `failed`, and never `known` or `unsigned`, to a manifest from that
+  origin unless a verified candidate in a quantum-safe algorithm has allowlist standing,
+  including when the verifier cannot verify that algorithm in the current runtime; names the
+  pinning `key_id` in the failure reason; records `trust.quantum_safe_pinned` and the determining
+  candidate's `quantum_safe` value.
+- **C28** (RFC-0033, policy). Determines the tier from the first verified quantum-safe candidate
+  with allowlist standing when there is one (§16.2a); when `policy.require_quantum_safe` is
+  `true`, never tiers a manifest above `known` unless that candidate is quantum-safe, with
+  `reason: signature_not_quantum_safe`; assigns `failed` on a non-boolean `require_quantum_safe`
+  value; reports, and never silently ignores, a `require_quantum_safe: true` it does not enforce.
 
 The reference implementation is `kcp render` in [`cli/`](./cli/); the render validation corpus
 lives in [`experiments/rfc-0018-render/`](./experiments/rfc-0018-render/) (cases A10–A12, B17–B20
