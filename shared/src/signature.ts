@@ -35,7 +35,13 @@
 // job, OpenSSL 3.5.9, found exactly this gap: the self-test already said
 // "not implemented" correctly, but nothing downstream was asking it).
 
-import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import {
+  createHash,
+  createPublicKey,
+  verify as cryptoVerify,
+  sign as cryptoSign,
+  type KeyObject,
+} from "node:crypto";
 
 // --- 1. Algorithm registry (RFC-0032 §4) -----------------------------------
 
@@ -144,7 +150,14 @@ interface Rfc10073MldsaEd25519Params {
  * (RFC-0033 §4.1, §4.3): the application context is bound into M' itself —
  * it is never passed as either primitive's own context argument.
  */
-function rfc10073MPrime(label: string, context: string, message: Buffer): Buffer {
+/**
+ * Exported (PR B6, RFC-0033 §4.1/§4.6) so the signer builds *exactly* the
+ * same message representative the verifier above checks — the one risk
+ * `kcp sign`'s producer-side code must not take is reimplementing this
+ * construction independently and drifting from it by one byte. Nothing in
+ * this function's body changes for B6; only its visibility does.
+ */
+export function rfc10073MPrime(label: string, context: string, message: Buffer): Buffer {
   const labelBytes = Buffer.from(label, "ascii");
   const contextBytes = Buffer.from(context, "ascii");
   if (contextBytes.length > 255) {
@@ -255,6 +268,109 @@ function verifyRfc10073MldsaEd25519(
   // succeeds, and there is no input, option or policy under which one
   // component is enough."
   return mldsaVerified && ed25519Verified;
+}
+
+// --- Producer side: hybrid key encoding and signing (RFC-0033 §4.6, PR B6) -
+//
+// Verification above is the normative half; §4.6 explicitly puts signing
+// "out of scope for conformance" and leaves the key-file format undecided
+// (§15 open item 8, §17 Appendix A note at line ~1486). What follows is this
+// repository's producer-side implementation of RFC 10073 §3.2's signing
+// procedure, built on the exact same `rfc10073MPrime` the verifier above
+// calls, and on the same two standalone-SPKI prefixes
+// (`MLDSA65_SPKI_PREFIX`, `ED25519_SPKI_PREFIX`) the verifier uses to
+// re-import each raw component — so encoding a hybrid public key or
+// producing a hybrid signature can never silently drift from what
+// `verifyRfc10073MldsaEd25519` / `verifyCandidate` / `verifyEnvelope` accept.
+
+/**
+ * Build the composite SubjectPublicKeyInfo RFC-0033 §3.1/§3.3 defines for a
+ * row using the `rfc10073-mldsa-ed25519` construction: the row's own SPKI
+ * prefix, followed by the raw (non-SPKI) ML-DSA-65 public key bytes, followed
+ * by the raw (non-SPKI) Ed25519 public key bytes — mirroring
+ * `verifyRfc10073MldsaEd25519`'s parsing of that same layout exactly, just in
+ * reverse. Takes each component's own standalone SPKI `KeyObject` (as
+ * `generateKeyPairSync("ml-dsa-65")` / `generateKeyPairSync("ed25519")`
+ * produce) and strips each one's own standalone SPKI wrapper — a different
+ * AlgorithmIdentifier from the composite's — using the fixed component
+ * lengths in `row.params`, never a hardcoded prefix length, so this keeps
+ * working if a future row reusing this construction changes nothing about
+ * the component encodings but is still a different row.
+ */
+export function encodeHybridPublicKey(
+  row: RegistryRow,
+  mldsaPublicKey: KeyObject,
+  ed25519PublicKey: KeyObject
+): Buffer {
+  const p = row.params as unknown as Rfc10073MldsaEd25519Params;
+  const prefix = Buffer.from(row.spki_prefix_hex, "hex");
+  const edRawLen = row.public_key_len - prefix.length - p.mldsa_public_key_len;
+
+  const mldsaDer = mldsaPublicKey.export({ type: "spki", format: "der" }) as Buffer;
+  const ed25519Der = ed25519PublicKey.export({ type: "spki", format: "der" }) as Buffer;
+  // Slice from the END of each standalone SPKI rather than matching
+  // `MLDSA65_SPKI_PREFIX` / `ED25519_SPKI_PREFIX` by hex and stripping that
+  // many bytes from the front: both give the same bytes here, but the raw
+  // key lengths (FIPS 204 / RFC 8032 fixed sizes, carried in the row) are
+  // what RFC-0033 actually specifies, so this does not depend on this
+  // repository's own standalone-SPKI prefix constants matching the
+  // component's SPKI length byte-for-byte.
+  const mldsaRaw = mldsaDer.subarray(mldsaDer.length - p.mldsa_public_key_len);
+  const ed25519Raw = ed25519Der.subarray(ed25519Der.length - edRawLen);
+
+  const publicKeyDer = Buffer.concat([prefix, mldsaRaw, ed25519Raw]);
+  if (publicKeyDer.length !== row.public_key_len) {
+    // Defensive: a key pair of the wrong parameter set would land here
+    // with a length mismatch rather than silently producing a malformed
+    // composite key that the verifier would then reject for an opaque
+    // reason far from the real cause.
+    throw new Error(
+      `encoded hybrid public key is ${publicKeyDer.length} bytes, expected ${row.public_key_len} (row '${row.name}')`
+    );
+  }
+  return publicKeyDer;
+}
+
+/**
+ * Produce a composite `rfc10073-mldsa-ed25519` signature (RFC-0033 §4.6,
+ * RFC 10073 §3.2) over `message`: both components sign the *same* `M'`
+ * (`rfc10073MPrime`, identical to the one `verifyRfc10073MldsaEd25519`
+ * recomputes), concatenated ML-DSA-65 signature bytes first, then the
+ * Ed25519 signature bytes — the exact layout `verifyRfc10073MldsaEd25519`
+ * splits on `p.mldsa_signature_len`.
+ *
+ * Call 1 passes the Label as the ML-DSA primitive's own `context` option
+ * (never the application context — RFC-0033 §4.3, the distinction the
+ * verifier's own comment calls out). Call 2 is plain Ed25519 pure-mode
+ * signing, no context option (`node:crypto` has none for Ed25519).
+ *
+ * ML-DSA-65 signing is randomized by default (RFC-0033 §4.6): calling this
+ * twice for the same message and keys yields two different, equally valid
+ * signatures. That is expected and harmless (RFC-0033 §4.6, RFC 10073
+ * §9.2.2) — KCP relies on existential unforgeability only.
+ */
+export function signRfc10073MldsaEd25519(
+  row: RegistryRow,
+  mldsaPrivateKey: KeyObject,
+  ed25519PrivateKey: KeyObject,
+  message: Buffer
+): Buffer {
+  const p = row.params as unknown as Rfc10073MldsaEd25519Params;
+  const mPrime = rfc10073MPrime(p.label, p.context, message);
+
+  const mldsaSignature = cryptoSign(null, mPrime, {
+    key: mldsaPrivateKey,
+    context: Buffer.from(p.label, "ascii"),
+  });
+  const ed25519Signature = cryptoSign(null, mPrime, ed25519PrivateKey);
+
+  const signature = Buffer.concat([mldsaSignature, ed25519Signature]);
+  if (signature.length !== row.signature_len) {
+    throw new Error(
+      `produced hybrid signature is ${signature.length} bytes, expected ${row.signature_len} (row '${row.name}')`
+    );
+  }
+  return signature;
 }
 
 /** Closed set of verification procedures a registry row may name (RFC-0032 §4.4). */

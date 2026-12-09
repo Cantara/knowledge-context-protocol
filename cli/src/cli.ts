@@ -15,13 +15,14 @@ Commands:
   import-okf <directory>  Import a Google OKF bundle and generate a knowledge.yaml
   validate [file]         Validate a knowledge.yaml manifest (default: knowledge.yaml; --strict: warnings fail too)
   render [file]           Render a manifest into a trust-tiered artifact (RFC-0018, default: knowledge.yaml)
-  sign [file]             Sign a manifest (Ed25519 detached, RFC-0018 §4.2; default: knowledge.yaml)
+  keygen                  Generate a signing key pair (--algorithm EdDSA, default, or ML-DSA-65-Ed25519, RFC-0033 §3)
+  sign [file]             Sign a manifest (RFC-0018 §4.2 EdDSA, or RFC-0033 §4.6 hybrid by key shape; default: knowledge.yaml)
   query <question>        Simulate agent search against a manifest
   stats                   Show KCP usage statistics (queries, units, tokens saved)
 
 Options:
   --file <path>       Manifest path (for query command, default: knowledge.yaml)
-  --out <path>        Output path (import-okf: default <directory>/knowledge.yaml; render: stdout)
+  --out <path>        Output path (import-okf: default <directory>/knowledge.yaml; render: stdout; keygen: default by --algorithm; sign: default <file>.sig)
   --keys <path>       Trusted-keys allowlist for render (default: ~/.kcp/trusted-keys.yaml)
   --origin <string>   Assert the origin for render (RFC-0018 §4.1; asserted evidence, RFC-0019 §4.1)
   --timestamp         Include rendered_at in render output (excluded from determinism)
@@ -30,7 +31,8 @@ Options:
   --corroborate            Verify a derived origin by fetching the manifest from it (RFC-0019 §4.3)
   --corroborate-url <url>  Explicit manifest URL for corroboration (implies --corroborate)
   --retrieved-from <url>   Final URL the manifest was retrieved from; demotes trusted→known on a serving.manifest mismatch (RFC-0024 §3.12 / C22)
-  --key <path>        Ed25519 private key (PEM, PKCS#8) for sign
+  --algorithm <name>  Registered algorithm for keygen: "EdDSA" (default) or "ML-DSA-65-Ed25519" (RFC-0033 §3.1)
+  --key <path>        Private key file for sign — an Ed25519 PEM (PKCS#8) or a keygen hybrid key file; the file's own shape picks the algorithm
   --key-id <id>       Allowlist key id recorded in the signature (sign)
   --strict            validate: exit 1 on warnings as well as errors (for CI)
   --update-hashes     Recompute declared content_hash values before signing (RFC-0019 §3.1)
@@ -49,6 +51,10 @@ Examples:
   npx @cantara.no/kcp render                            # render ./knowledge.yaml to stdout
   npx @cantara.no/kcp render --out kcp-rendered.yaml   # render to a file
   npx @cantara.no/kcp render --keys ~/.kcp/trusted-keys.yaml --origin github.com/Cantara/repo
+  npx @cantara.no/kcp keygen --out signing-key.pem                               # EdDSA key pair (default)
+  npx @cantara.no/kcp keygen --algorithm ML-DSA-65-Ed25519 --out pq-key.json    # hybrid key pair (RFC-0033)
+  npx @cantara.no/kcp sign --key signing-key.pem --key-id my-org-2026          # EdDSA signature
+  npx @cantara.no/kcp sign --key pq-key.json --key-id my-org-2027-pq          # hybrid signature
   npx @cantara.no/kcp query "how do I deploy?"         # simulate agent search
   npx @cantara.no/kcp query "authentication" --file docs/knowledge.yaml
   npx @cantara.no/kcp stats                            # usage stats for last 30 days
@@ -80,6 +86,7 @@ async function main(): Promise<void> {
       corroborate:        { type: "boolean", default: false },
       "corroborate-url":  { type: "string" },
       "retrieved-from":   { type: "string" },
+      algorithm:          { type: "string" },
       key:                { type: "string" },
       "key-id":           { type: "string" },
       "update-hashes":    { type: "boolean", default: false },
@@ -135,6 +142,15 @@ async function main(): Promise<void> {
       corroborate:        values.corroborate as boolean,
       corroborateUrl:     values["corroborate-url"] as string | undefined,
       retrievedFrom:      values["retrieved-from"] as string | undefined,
+    });
+    return;
+  }
+
+  if (command === "keygen") {
+    const { runKeygen } = await import("./keygen.js");
+    runKeygen({
+      algorithm: values.algorithm as string | undefined,
+      out:       values.out as string | undefined,
     });
     return;
   }
