@@ -44,15 +44,36 @@ interface ExpectedServing {
   signature_tier?: "trusted" | "known" | "unsigned";
   /** RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2). See the
    *  TypeScript bridge's serving-conformance.test.ts for the full doc
-   *  comment — same meaning here. */
+   *  comment — same meaning here. PR B9 adds a `"pin:<name>"` capability
+   *  kind, CLI-only — see `hasRequiredCapabilities` below. */
   requires?: string[];
   if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+  /** PR B9: asserted origin for `renderManifest` (default "unknown", same
+   *  as before this field existed — "unknown" never matches a `scope`, so
+   *  no fixture could exercise RFC-0033 §6 scope pinning without it). The
+   *  three bridges have no origin/scope concept and never read this field. */
+  origin?: string;
+  /** PR B9: CLI-only (RFC-0033 §9 `trust.quantum_safe_pinned`; the three
+   *  bridges' `SignatureStatus` has no equivalent — RFC-0033 §6.5). */
+  trust_quantum_safe_pinned?: boolean;
+  /** PR B9: CLI-only — RFC-0033 §5.4's determining candidate, checked
+   *  against the rendered `trust.signature.algorithm`. */
+  trust_signature_algorithm?: string;
 }
 
+/** See `conformance/runners/cli/serving_conformance_runner.ts`'s matching
+ *  function for the full rationale: `"pin:<name>"` (PR B9) is unconditionally
+ *  true here because this is the one place in the repository that implements
+ *  scope pinning (RFC-0033 §6.5) — it is a statement of which runner family a
+ *  fixture's main expectation targets, not a capability this file might someday
+ *  gain. The three bridges' own copies of this function are unchanged by PR B9:
+ *  `kind === "signature"` is already false for `"pin:..."`, so they fall
+ *  through to `if_unsupported` with no code change there at all. */
 function hasRequiredCapabilities(requires: string[] | undefined): boolean {
   if (!requires) return true;
   return requires.every((cap) => {
     const [kind, name] = cap.split(":", 2);
+    if (kind === "pin") return true;
     return kind === "signature" && isAlgorithmImplemented(name);
   });
 }
@@ -92,7 +113,7 @@ describe("kcp render — serving conformance (shared fixtures)", () => {
       const result = renderManifest({
         manifestPath,
         keysPath: existsSync(keysPath) ? keysPath : undefined,
-        origin: "unknown",
+        origin: raw.origin ?? "unknown",
       });
       const startup: "ok" | "refused" = result.ok ? "ok" : "refused";
       expect(startup, result.ok ? undefined : result.reason).toBe(expected.server_startup);
@@ -101,13 +122,24 @@ describe("kcp render — serving conformance (shared fixtures)", () => {
 
       const doc = yaml.load(result.text) as {
         units?: Array<Record<string, unknown>>;
-        trust?: { signature?: { status?: string } };
+        trust?: {
+          signature?: { status?: string; algorithm?: string };
+          quantum_safe_pinned?: boolean;
+        };
       };
 
       if (expected.signature_tier !== undefined) {
         const status = doc.trust?.signature?.status;
         const tier = status !== undefined ? STATUS_TO_TIER[status] : undefined;
         expect(tier, `signature_tier (trust.signature.status: ${status})`).toBe(expected.signature_tier);
+      }
+
+      if (raw.trust_quantum_safe_pinned !== undefined) {
+        expect(doc.trust?.quantum_safe_pinned, "trust_quantum_safe_pinned").toBe(raw.trust_quantum_safe_pinned);
+      }
+
+      if (raw.trust_signature_algorithm !== undefined) {
+        expect(doc.trust?.signature?.algorithm, "trust_signature_algorithm").toBe(raw.trust_signature_algorithm);
       }
 
       const units = doc.units ?? [];
