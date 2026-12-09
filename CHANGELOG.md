@@ -50,7 +50,7 @@ the same promotion pattern Track A's A7 (#272) used for RFC-0032.
   Track A gap where the CLI silently dropped unsupported `additional_signatures` candidates
   (named by RFC-0033 §9, closed by Track B PR B7) is fixed: every candidate the envelope carries
   is now recorded, never silently dropped.
-- **`kcp keygen` and `kcp sign` support the hybrid algorithm** (Track B PRs B6/B6b/B7b), including
+- **`kcp keygen` and `kcp sign` support the hybrid algorithm** (Track B PRs B6/B6b), including
   dual signing (`EdDSA` at the top level, the hybrid signature as an additional entry) for a
   no-flag-day migration path.
 - **Cross-language conformance.** All four runners (TypeScript bridge, CLI, Python bridge, Java

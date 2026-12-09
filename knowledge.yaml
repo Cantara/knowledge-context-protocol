@@ -170,7 +170,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: f8ca5bf3da95bfa85a534e0c192fc3706aa6a529101a8b13812452c7bee6e88b
+      value: 7ba9dd3aefeb4ba5acc453485550d2943a0038d9219e1aa6c5654058b0302495
 
   - id: rfc-0005
     path: RFC-0005-Payment-and-Rate-Limits.md
