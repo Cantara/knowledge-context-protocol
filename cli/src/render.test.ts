@@ -25,8 +25,11 @@ import {
   parseEnvelope,
   verifyCandidate,
   isAlgorithmImplemented,
+  isQuantumSafeAlgorithm,
   type RegistryRow,
 } from "./signature.js";
+import { signManifestFile } from "./sign.js";
+import { generateKeypairFile } from "./keygen.js";
 
 const CONFORMANCE_DIR = join(import.meta.dirname, "../../conformance");
 
@@ -61,6 +64,55 @@ function writeAllowlist(entries: unknown[]): string {
   const p = join(dir, "trusted-keys.yaml");
   writeFileSync(p, yaml.dump({ version: 1, keys: entries }));
   return p;
+}
+
+/** Like `writeAllowlist`, but also carries a `policy` block (RFC-0033 §7.1/§8). */
+function writeAllowlistDoc(doc: { keys: unknown[]; policy?: unknown }): string {
+  const p = join(dir, "trusted-keys.yaml");
+  writeFileSync(p, yaml.dump({ version: 1, ...doc }));
+  return p;
+}
+
+/** Sign `manifestPath` with a freshly generated ML-DSA-65-Ed25519 hybrid key
+ *  (RFC-0033 §4.6/§5.1, the real `kcp keygen` + `kcp sign` round trip — not
+ *  a hand-built envelope), writing the envelope to `out` rather than the
+ *  default `<manifest>.sig` so a dual envelope can be assembled from two
+ *  independently-produced signatures. */
+function signHybrid(manifestPath: string, keyId: string, out: string): string {
+  const keyPath = join(dir, `${keyId}-hybrid-key.json`);
+  generateKeypairFile({ algorithm: "ML-DSA-65-Ed25519", out: keyPath });
+  const result = signManifestFile({ manifestPath, keyPath, keyId, out });
+  return result.publicKey;
+}
+
+/**
+ * Builds a dual envelope (RFC-0033 §5.2): a real `EdDSA` top-level signature
+ * and a real `ML-DSA-65-Ed25519` hybrid signature as its sole
+ * `additional_signatures` entry — both produced by the actual signing code
+ * (`signManifest`/`signHybrid`), not hand-crafted JSON, so a defect in
+ * either signer would show up here too. Writes `<manifestPath>.sig` and
+ * returns both public keys, ready for allowlist entries.
+ */
+function signDual(
+  manifestPath: string,
+  edKeyId: string,
+  hybridKeyId: string
+): { edPublicKey: string; hybridPublicKey: string } {
+  const edPublicKey = signManifest(manifestPath, edKeyId);
+  const hybridSigPath = join(dir, `${hybridKeyId}.hybrid.sig`);
+  const hybridPublicKey = signHybrid(manifestPath, hybridKeyId, hybridSigPath);
+  const envelope = JSON.parse(readFileSync(manifestPath + ".sig", "utf8"));
+  const hybridEnvelope = JSON.parse(readFileSync(hybridSigPath, "utf8"));
+  envelope.additional_signatures = [
+    {
+      key_id: hybridEnvelope.key_id,
+      algorithm: hybridEnvelope.algorithm,
+      public_key: hybridEnvelope.public_key,
+      signature: hybridEnvelope.signature,
+    },
+  ];
+  writeFileSync(manifestPath + ".sig", JSON.stringify(envelope));
+  return { edPublicKey, hybridPublicKey };
 }
 
 /** Generate an ed25519 key pair and sign the manifest bytes (detached, §4.2). */
@@ -1649,4 +1701,282 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
     expect(verify(mldsaHalfFlipped)).toBe("failed");
     expect(verify(edHalfFlipped)).toBe("failed");
   });
+});
+
+describe("RFC-0033 §6: quantum-safe pin (render)", () => {
+  const ORIGIN = "github.com/testorg/pqc-pin-repo";
+  const skipIfUnimplemented = isAlgorithmImplemented("ML-DSA-65-Ed25519") ? it : it.skip;
+
+  skipIfUnimplemented(
+    "the pin takes effect: a dual-signed manifest tiers trusted through the hybrid candidate, " +
+      "and a LATER EdDSA-only signature for the same scope is then refused (RFC-0033 §6.2-§6.4)",
+    () => {
+      const manifestPath = writeManifest(MINIMAL_MANIFEST);
+      const { edPublicKey, hybridPublicKey } = signDual(manifestPath, "cantara-repos-2026", "cantara-repos-2027-pq");
+      const keysPath = writeAllowlist([
+        { key_id: "cantara-repos-2026", algorithm: "EdDSA", public_key: edPublicKey, scope: { domains: [ORIGIN] } },
+        {
+          key_id: "cantara-repos-2027-pq", algorithm: "ML-DSA-65-Ed25519", public_key: hybridPublicKey,
+          scope: { domains: [ORIGIN] },
+        },
+      ]);
+
+      // Step 1: dual-signed, both keys allowlisted and scoped to this
+      // origin — the hybrid entry's scope quantum-safe pins the origin
+      // (§6.2), and the hybrid candidate (not the top-level EdDSA one)
+      // determines the tier (§5.4).
+      const dual = renderManifest({ manifestPath, keysPath, origin: ORIGIN });
+      expect(dual.ok).toBe(true);
+      if (!dual.ok) return;
+      const dualDoc = yaml.load(dual.text) as Record<string, any>;
+      expect(dualDoc.trust.tier).toBe("trusted");
+      expect(dualDoc.trust.quantum_safe_pinned).toBe(true);
+      expect(dualDoc.trust.signature.algorithm).toBe("ML-DSA-65-Ed25519");
+      expect(dualDoc.trust.signature.key_id).toBe("cantara-repos-2027-pq");
+      expect(dualDoc.trust.signature.quantum_safe).toBe(true);
+
+      // Step 2: the SAME scope, but now only the classical signature is
+      // presented (the hybrid entry removed — RFC-0033 §6.4's "Dual with
+      // the hybrid entry removed" row, and equally "EdDSA only" row). Once
+      // pinned, nothing short of a verified quantum-safe signature with
+      // standing satisfies it — not even a genuine, allowlisted EdDSA
+      // signature from a key that used to be enough.
+      signManifest(manifestPath, "cantara-repos-2026");
+      const classicalOnly = renderManifest({ manifestPath, keysPath, origin: ORIGIN });
+      expect(classicalOnly.ok).toBe(false);
+      if (classicalOnly.ok) return;
+      expect(classicalOnly.tier).toBe("failed");
+      expect(classicalOnly.reason).toMatch(/quantum-safe/i);
+      expect(classicalOnly.reason).toContain("cantara-repos-2027-pq"); // §6.4: must name the pinning key_id
+    }
+  );
+
+  skipIfUnimplemented(
+    "an unsigned manifest from a quantum-safe-pinned origin is failed, not unsigned (RFC-0033 §6.4 row 1)",
+    () => {
+      const manifestPath = writeManifest(MINIMAL_MANIFEST);
+      const keyPath = join(dir, "pq-key.json");
+      // A key need only be allowlisted with a scope to create the pin —
+      // this manifest is never actually signed with it at all (RFC-0033
+      // §6.2: the pin is created by the entry's place in the registry, not
+      // by what ever gets verified).
+      const { publicKey } = generateKeypairFile({ algorithm: "ML-DSA-65-Ed25519", out: keyPath });
+      const keysPath = writeAllowlist([
+        { key_id: "future-pq-key", algorithm: "ML-DSA-65-Ed25519", public_key: publicKey, scope: { domains: [ORIGIN] } },
+      ]);
+
+      const result = renderManifest({ manifestPath, keysPath, origin: ORIGIN });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.tier).toBe("failed");
+      expect(result.reason).toMatch(/quantum-safe/i);
+      expect(result.reason).toContain("future-pq-key");
+    }
+  );
+
+  skipIfUnimplemented(
+    "hybrid-only (no EdDSA at all) satisfies the pin and tiers trusted (RFC-0033 §6.4 'Hybrid only')",
+    () => {
+      const manifestPath = writeManifest(MINIMAL_MANIFEST);
+      const keyPath = join(dir, "pq-key.json");
+      generateKeypairFile({ algorithm: "ML-DSA-65-Ed25519", out: keyPath });
+      const { publicKey } = signManifestFile({ manifestPath, keyPath, keyId: "pq-only-key" });
+      const keysPath = writeAllowlist([
+        { key_id: "pq-only-key", algorithm: "ML-DSA-65-Ed25519", public_key: publicKey, scope: { domains: [ORIGIN] } },
+      ]);
+
+      const { doc } = renderOk(manifestPath, { keysPath, origin: ORIGIN });
+      expect(doc.trust.tier).toBe("trusted");
+      expect(doc.trust.quantum_safe_pinned).toBe(true);
+      expect(doc.trust.signature.algorithm).toBe("ML-DSA-65-Ed25519");
+    }
+  );
+
+  it("a non-quantum-safe EdDSA allowlist entry's scope pins ordinarily but never quantum-safe (RFC-0033 §6.6)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const pub = signManifest(manifestPath, "cantara-org-2026");
+    const keysPath = writeAllowlist([
+      { key_id: "cantara-org-2026", algorithm: "EdDSA", public_key: pub, scope: { domains: [ORIGIN] } },
+    ]);
+    const { doc } = renderOk(manifestPath, { keysPath, origin: ORIGIN });
+    expect(doc.trust.tier).toBe("trusted");
+    expect(doc.trust.pinned).toBe(true);
+    expect(doc.trust.quantum_safe_pinned).toBe(false);
+  });
+
+  it("trust.quantum_safe_pinned is always present, and false for an ordinary unpinned manifest (§9)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const { doc } = renderOk(manifestPath);
+    expect(doc.trust.quantum_safe_pinned).toBe(false);
+  });
+});
+
+describe("RFC-0033 §7.1: policy.require_quantum_safe (render)", () => {
+  it("caps a trusted EdDSA-only manifest at known, with reason signature_not_quantum_safe", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const pub = signManifest(manifestPath, "cantara-org-2026");
+    const keysPath = writeAllowlistDoc({
+      keys: [{ key_id: "cantara-org-2026", algorithm: "EdDSA", public_key: pub }],
+      policy: { require_quantum_safe: true },
+    });
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.tier).toBe("known");
+    expect(doc.trust.reason).toBe("signature_not_quantum_safe");
+  });
+
+  it("does not cap when the determining candidate is quantum-safe", () => {
+    const skip = !isAlgorithmImplemented("ML-DSA-65-Ed25519");
+    if (skip) return;
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const keyPath = join(dir, "pq-key.json");
+    generateKeypairFile({ algorithm: "ML-DSA-65-Ed25519", out: keyPath });
+    const { publicKey } = signManifestFile({ manifestPath, keyPath, keyId: "pq-key" });
+    const keysPath = writeAllowlistDoc({
+      keys: [{ key_id: "pq-key", algorithm: "ML-DSA-65-Ed25519", public_key: publicKey }],
+      policy: { require_quantum_safe: true },
+    });
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.tier).toBe("trusted");
+    expect(doc.trust.reason).toBeUndefined();
+  });
+
+  it("refuses (tier failed) on a non-boolean require_quantum_safe, and does not guess (§7.1)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const keysPath = writeAllowlistDoc({ keys: [], policy: { require_quantum_safe: "yes" } });
+    const result = renderManifest({ manifestPath, keysPath, origin: "unknown" });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.tier).toBe("failed");
+    expect(result.reason).toMatch(/boolean/);
+  });
+
+  it("an absent policy block defaults require_quantum_safe to false (no behavior change, §10.1)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const pub = signManifest(manifestPath, "cantara-org-2026");
+    const keysPath = writeAllowlist([{ key_id: "cantara-org-2026", public_key: pub }]);
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.tier).toBe("trusted");
+  });
+});
+
+describe("RFC-0033 §9: render output — trust.signature.additional and quantum_safe (closing the RFC-0032 §6.3/C25 gap)", () => {
+  it(
+    "BEFORE/AFTER the fix: an unsupported additional_signatures candidate is now surfaced in " +
+      "trust.signature.additional, never silently discarded (RFC-0033 §9's exact scenario)",
+    () => {
+      // RFC-0033 §9: "cli/src/render.ts at 93c8542 emits no `additional`
+      // block and discards the list of unsupported candidates ... For a
+      // dual envelope it renders `trusted` with `algorithm: EdDSA` and no
+      // trace of the hybrid entry." This reproduces exactly that shape —
+      // a top-level EdDSA signature plus one additional candidate this
+      // runtime does not implement — using an algorithm name that is not
+      // even registered, so the assertion holds on every runtime
+      // regardless of whether ML-DSA-65 is available here.
+      const manifestPath = writeManifest(MINIMAL_MANIFEST);
+      const pub = signManifest(manifestPath, "cantara-org-2026");
+      const raw = JSON.parse(readFileSync(manifestPath + ".sig", "utf8"));
+      raw.additional_signatures = [
+        {
+          key_id: "future-pq-key", algorithm: "ML-DSA-87", // a plausible but UNREGISTERED name
+          public_key: "AAAA", signature: "AAAA",
+        },
+      ];
+      writeFileSync(manifestPath + ".sig", JSON.stringify(raw));
+      const keysPath = writeAllowlist([{ key_id: "cantara-org-2026", public_key: pub }]);
+
+      const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+
+      // AFTER: trusted through the top-level EdDSA signature — exactly as
+      // §9 says a verifier without the algorithm must render — but now
+      // WITH a trace of the hybrid/unsupported entry, where before there
+      // was none.
+      expect(doc.trust.tier).toBe("trusted");
+      expect(doc.trust.signature.algorithm).toBe("EdDSA");
+      expect(doc.trust.signature.additional).toEqual([
+        { key_id: "future-pq-key", algorithm: "ML-DSA-87", status: "unsupported" },
+      ]);
+      // Unregistered algorithm: RFC-0033 §9 — quantum_safe is "absent for
+      // an entry whose algorithm is not a registered name".
+      expect(doc.trust.signature.additional[0]).not.toHaveProperty("quantum_safe");
+    }
+  );
+
+  it("trust.signature.quantum_safe is present whenever algorithm is, and reflects the registry (§9)", () => {
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const pub = signManifest(manifestPath, "cantara-org-2026");
+    const keysPath = writeAllowlist([{ key_id: "cantara-org-2026", public_key: pub }]);
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.signature.algorithm).toBe("EdDSA");
+    expect(doc.trust.signature.quantum_safe).toBe(false);
+    expect(isQuantumSafeAlgorithm("EdDSA")).toBe(false);
+  });
+
+  it("a verified additional candidate with no standing is reported status 'unknown-key', in envelope order", () => {
+    // Three candidates: top-level has no standing, one additional has
+    // standing (becomes determining), a second additional also verifies
+    // but isn't allowlisted at all — both show up in `additional`, in
+    // envelope order, neither silently dropped.
+    const manifestPath = writeManifest(MINIMAL_MANIFEST);
+    const manifestBytes = readFileSync(manifestPath);
+    const top = generateKeyPairSync("ed25519");
+    const second = generateKeyPairSync("ed25519");
+    const third = generateKeyPairSync("ed25519");
+    const topPub = top.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const secondPub = second.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const thirdPub = third.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(
+      manifestPath + ".sig",
+      JSON.stringify({
+        key_id: "top-key", algorithm: "EdDSA", public_key: topPub,
+        signature: sign(null, manifestBytes, top.privateKey).toString("base64"),
+        additional_signatures: [
+          {
+            key_id: "trusted-key", algorithm: "EdDSA", public_key: secondPub,
+            signature: sign(null, manifestBytes, second.privateKey).toString("base64"),
+          },
+          {
+            key_id: "unknown-key", algorithm: "EdDSA", public_key: thirdPub,
+            signature: sign(null, manifestBytes, third.privateKey).toString("base64"),
+          },
+        ],
+      })
+    );
+    const keysPath = writeAllowlist([{ key_id: "trusted-key", public_key: secondPub }]);
+
+    const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+    expect(doc.trust.tier).toBe("trusted");
+    expect(doc.trust.signature.key_id).toBe("trusted-key");
+    expect(doc.trust.signature.additional).toEqual([
+      { key_id: "top-key", algorithm: "EdDSA", quantum_safe: false, status: "unknown-key" },
+      { key_id: "unknown-key", algorithm: "EdDSA", quantum_safe: false, status: "unknown-key" },
+    ]);
+  });
+
+  const skipIfUnimplemented = isAlgorithmImplemented("ML-DSA-65-Ed25519") ? it : it.skip;
+  skipIfUnimplemented(
+    "RFC-0033 §5.4: a quantum-safe additional candidate determines the tier even when the EdDSA " +
+      "top level ALSO has standing — which is then reported 'valid' in additional, not dropped",
+    () => {
+      const manifestPath = writeManifest(MINIMAL_MANIFEST);
+      const { edPublicKey, hybridPublicKey } = signDual(manifestPath, "cantara-repos-2026", "cantara-repos-2027-pq");
+      // Both keys allowlisted, NEITHER scoped — no pin is in effect here at
+      // all (§6.2 requires a scope); this isolates §5.4's own preference
+      // rule from the pin.
+      const keysPath = writeAllowlist([
+        { key_id: "cantara-repos-2026", algorithm: "EdDSA", public_key: edPublicKey },
+        { key_id: "cantara-repos-2027-pq", algorithm: "ML-DSA-65-Ed25519", public_key: hybridPublicKey },
+      ]);
+
+      const { doc } = renderOk(manifestPath, { keysPath, origin: "unknown" });
+      expect(doc.trust.tier).toBe("trusted");
+      expect(doc.trust.quantum_safe_pinned).toBe(false); // no scope anywhere — confirms this isn't the pin
+      // The hybrid candidate determines the tier even though the top-level
+      // EdDSA signature also has standing and comes first in the envelope.
+      expect(doc.trust.signature.key_id).toBe("cantara-repos-2027-pq");
+      expect(doc.trust.signature.quantum_safe).toBe(true);
+      expect(doc.trust.signature.additional).toEqual([
+        { key_id: "cantara-repos-2026", algorithm: "EdDSA", quantum_safe: false, status: "valid" },
+      ]);
+    }
+  );
 });

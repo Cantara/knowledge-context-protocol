@@ -783,3 +783,79 @@ class TestQuantumSafeCapabilityGating:
         assert status.tier == "trusted"
         assert status.key_id == top["key_id"]
         assert "conformance-key-pq-1" in capsys.readouterr().err
+
+
+class TestQuantumSafeDeterminingCandidate:
+    """RFC-0033 §5.4 (revising RFC-0032 §5.4): the candidate that
+    determines the tier/report is the first verified candidate, envelope
+    order, that has allowlist standing AND is quantum-safe -- even when an
+    earlier (top-level) candidate also has standing. This bridge has no
+    scope pin to enforce (RFC-0033 §6.5 confines the pin itself to the
+    renderer), but must still rank candidates the same way `kcp render`
+    does, so `SignatureStatus.algorithm`/`.quantum_safe` agree across every
+    implementation for the same envelope -- and must surface them at all,
+    which is the other half of what this test class checks."""
+
+    skip_unimplemented = pytest.mark.skipif(
+        not is_algorithm_implemented("ML-DSA-65-Ed25519"),
+        reason="ML-DSA-65-Ed25519 not implemented on this runtime (RFC-0033 §4.5)",
+    )
+
+    @skip_unimplemented
+    def test_hybrid_additional_candidate_determines_tier_over_standing_eddsa_top_level(self, tmp_path):
+        vector = next(v for v in _MLDSA_ED25519_VECTORS if v["name"] == "kcp-valid")
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_bytes(base64.b64decode(vector["message_b64"]))
+        manifest_bytes = manifest_path.read_bytes()
+
+        top = sign_entry(manifest_bytes, "top-key")
+        hybrid = {
+            "key_id": "pq-key",
+            "algorithm": "ML-DSA-65-Ed25519",
+            "public_key": vector["public_key"],
+            "signature": vector["signature"],
+        }
+        envelope = dict(top, additional_signatures=[hybrid])
+        manifest_path.with_name("knowledge.yaml.sig").write_text(json.dumps(envelope))
+
+        # BOTH keys allowlisted -- the top-level EdDSA key has standing on
+        # its own, exactly like the hybrid additional key.
+        keys_path = tmp_path / "trusted-keys.yaml"
+        keys_path.write_text(
+            "keys:\n"
+            f'  - key_id: {top["key_id"]}\n    public_key: "{top["public_key"]}"\n'
+            f'  - key_id: {hybrid["key_id"]}\n    algorithm: ML-DSA-65-Ed25519\n'
+            f'    public_key: "{hybrid["public_key"]}"\n'
+        )
+
+        status = verify_manifest_signature(manifest_path, keys_path)
+        assert status.tier == "trusted"
+        # The hybrid candidate determines the tier, even though it comes
+        # SECOND in the envelope and the top-level EdDSA key also has
+        # standing on its own.
+        assert status.key_id == "pq-key"
+        assert status.algorithm == "ML-DSA-65-Ed25519"
+        assert status.quantum_safe is True
+
+    @skip_unimplemented
+    def test_eddsa_only_reports_quantum_safe_false(self, tmp_path):
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_text("project: x\n")
+        sig = sign_manifest(manifest_path)
+        keys_path = tmp_path / "trusted-keys.yaml"
+        keys_path.write_text(f'keys:\n  - key_id: {sig["key_id"]}\n    public_key: "{sig["public_key"]}"\n')
+
+        status = verify_manifest_signature(manifest_path, keys_path)
+        assert status.tier == "trusted"
+        assert status.algorithm == "EdDSA"
+        assert status.quantum_safe is False
+
+    def test_known_tier_also_reports_algorithm_and_quantum_safe(self, tmp_path):
+        manifest_path = tmp_path / "knowledge.yaml"
+        manifest_path.write_text("project: x\n")
+        sign_manifest(manifest_path)  # no allowlist entry at all -> known
+
+        status = verify_manifest_signature(manifest_path, tmp_path / "nonexistent-keys.yaml")
+        assert status.tier == "known"
+        assert status.algorithm == "EdDSA"
+        assert status.quantum_safe is False

@@ -20,6 +20,7 @@ import type { KnowledgeUnit } from "./model.js";
 import {
   allowlistKeyMatch,
   determineCandidate,
+  isQuantumSafeAlgorithm,
   verifyEnvelope,
   type AllowlistEntryLike,
   type UnsupportedCandidateInfo,
@@ -43,14 +44,18 @@ export type ManifestTrustStatus =
   | {
       tier: "trusted" | "known";
       keyId?: string;
-      /** The determining candidate's algorithm (RFC-0032 §5.4) — always
-       *  "EdDSA" in Track A, but never hardcoded (RFC-0032 §8). */
+      /** The determining candidate's algorithm (RFC-0032 §5.4, revised by
+       *  RFC-0033 §5.4) — never hardcoded (RFC-0032 §8). */
       algorithm?: string;
+      /** That algorithm's registry `quantum_safe` value (RFC-0033 §9),
+       *  present whenever `algorithm` is. This bridge implements neither
+       *  scopes nor origin pinning (RFC-0033 §6.5 is CLI-only), so there is
+       *  no quantum-safe PIN to report here — only whether the signature
+       *  that determined this tier happens to be quantum-safe. */
+      quantumSafe?: boolean;
       /** Additional-signature candidates whose algorithm this runtime
        *  doesn't implement, recorded rather than silently dropped
-       *  (RFC-0032 §6.3). Always empty in Track A once an envelope parses,
-       *  since EdDSA is the only algorithm any candidate can validly name
-       *  without being malformed at the top level. */
+       *  (RFC-0032 §6.3). */
       unsupportedAdditional?: UnsupportedCandidateInfo[];
     }
   | { tier: "unsigned" }
@@ -92,11 +97,18 @@ export function verifyManifestSignature(
   const allowlist = loadAllowlist(keysPath);
   const hasStanding = (c: (typeof candidates)[number]) =>
     (allowlist.keys ?? []).some((k) => allowlistKeyMatch(k, c));
-  const determining = determineCandidate(candidates, hasStanding);
+  // RFC-0033 §5.4: prefer the first candidate with standing that is ALSO
+  // quantum-safe over the first with standing that is not — this bridge
+  // has no scope pin to enforce (§6.5), but must still agree with
+  // `kcp render` and the Python/Java bridges on which candidate a
+  // dual-signed manifest is reported under.
+  const isQuantumSafe = (c: (typeof candidates)[number]) => isQuantumSafeAlgorithm(c.algorithm);
+  const determining = determineCandidate(candidates, hasStanding, isQuantumSafe);
+  const quantumSafe = isQuantumSafe(determining);
 
   return hasStanding(determining)
-    ? { tier: "trusted", keyId: determining.key_id, algorithm: determining.algorithm, unsupportedAdditional: unsupported }
-    : { tier: "known", keyId: determining.key_id, algorithm: determining.algorithm, unsupportedAdditional: unsupported };
+    ? { tier: "trusted", keyId: determining.key_id, algorithm: determining.algorithm, quantumSafe, unsupportedAdditional: unsupported }
+    : { tier: "known", keyId: determining.key_id, algorithm: determining.algorithm, quantumSafe, unsupportedAdditional: unsupported };
 }
 
 export type ContentVerification =
