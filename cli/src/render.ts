@@ -45,7 +45,7 @@ const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
 const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
 const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
-export const RENDERER_VERSION = "kcp-cli 0.33.0";
+export const RENDERER_VERSION = "kcp-cli 0.34.0";
 // RFC-0033 §9 bumps the render schema: `trust.quantum_safe_pinned`,
 // `trust.signature.quantum_safe`, and `trust.signature.additional` (closing
 // the RFC-0032 §8/§6.3/C25 gap §9's "State of the renderer today" documents).

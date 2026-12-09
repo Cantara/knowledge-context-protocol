@@ -32,7 +32,7 @@ signing:
   signature: https://cantara.github.io/knowledge-context-protocol/knowledge.yaml.sig
 
 # Legacy header fields (preserved for consumers that read them directly)
-kcp_version: "0.33"
+kcp_version: "0.34"
 
 # §3.13 (v0.27): the fixed ordinal authority scale. Declaring it makes every
 # authority_level below a ceiling on this total order — and leaves the planner
@@ -69,7 +69,7 @@ units:
     triggers: [ spec, specification, fields, validation, conformance, yaml, format ]
     content_hash:
       algorithm: sha256
-      value: 2b9f38a53dcc64f184222f956f888ecbc9f0669d0d244d0869932589ddc49d4e
+      value: 7a39b86609989db560906bf885bcd3e67d0028686f537a9ec7b2fe184b843eb2
 
   - id: proposal
     path: PROPOSAL.md
@@ -355,7 +355,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 1b18f1d5a691aacd28c7892fc03b3f94163db78ba09ad85fb9ec60755a2b1490
+      value: cd4d86bff90b628fa757b5914b5bf36c9c461a506d1616b249800449b2415d53
 
   - id: rfc-0017
     path: RFC-0017-Observability-Hooks.md
@@ -537,7 +537,7 @@ units:
       ]
     content_hash:
       algorithm: sha256
-      value: 6018859127fa0ac00f55474a42cc945af57477b7bffeff753ea0b49c75130095
+      value: 666989db665b0b2faed2b45c184ac808dde83f882f6fb7ff7117ac99810f7cd5
 
   - id: rfc-0020
     path: RFC-0020-Temporal-Composition.md

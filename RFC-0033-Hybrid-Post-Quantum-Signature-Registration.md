@@ -1,11 +1,11 @@
 # RFC-0033: Hybrid Post-Quantum Signature Registration
 
-**Status:** Draft. Reviewed 2026-12-08 on two lenses: cryptographic soundness (sound) and scope/backward-compatibility (approve). Decision 1 (ML-DSA-65 vs. ML-DSA-44, §14) was confirmed as ML-DSA-65 by the maintainer on 2026-12-08, with the corrected (margin-only, not ecosystem-alignment) reasoning in view; see ## Review Log. No implementation in this repository verifies or produces the algorithm this RFC registers; the registry file `conformance/registry/signature-algorithms.json` still has one row (§3.2).
+**Status:** Accepted — promoted to SPEC.md §3.2, §16.2, §16.2a, new §16.2b and §16.5 (C26–C28) by Track B PR B10. Reviewed 2026-12-08 on two lenses: cryptographic soundness (sound) and scope/backward-compatibility (approve). Decision 1 (ML-DSA-65 vs. ML-DSA-44, §14) was confirmed as ML-DSA-65 by the maintainer on 2026-12-08, with the corrected (margin-only, not ecosystem-alignment) reasoning in view; see ## Review Log. The algorithm this RFC registers is implemented and verified across all four runners — TypeScript bridge, CLI, Python bridge, Java bridge — as of Track B PRs B2–B9; `conformance/registry/signature-algorithms.json` now carries both rows (§3.2 below is a historical record of this draft's state on 2026-12-08, before PR B2 added the row — it is superseded by Track B and left unchanged as evidence of what the draft proposed).
 **Author:** Thor Henning Hetland (eXOReaction AS)
 **Created:** 2026-12-08
-**Version target:** not fixed. Set at promotion (RFC-0032 and RFC-0031 show why a number chosen at draft time does not hold).
+**Promoted:** SPEC.md §3.2, §16.2, §16.2a, new §16.2b, §16.5 (`kcp_version` moved to `"0.34"` at promotion, as a version-lockstep side effect, not because this RFC adds manifest surface — see CHANGELOG.md's `[0.34.0]` entry)
 **Depends on:** RFC-0032 (Signature Envelope and Algorithm Registry), RFC-0018 (Trusted Render Pipeline), RFC-0004 (Trust and Compliance)
-**Amends, at promotion only (§16):** RFC-0032 (§4.3 gains a row, §4.4 a construction, §5.4 the determining-candidate rule; §14 question 2 is answered), RFC-0018 (§2 adds T13 and T14; §4.1 gains the quantum-safe pin; §5.2 and §9), SPEC.md §3.2, §16.2, §16.2a, new §16.2b, §16.5. This draft edits no RFC and no SPEC text; besides this file it adds one vector file and a paragraph in `conformance/README.md`.
+**Amended, at promotion (§16, applied by PR B10):** RFC-0032 (§4.3 gains a row, §4.4 a construction, §5.4 the determining-candidate rule; §14 question 2 is answered), RFC-0018 (§2 adds T13 and T14; §4.1 gains the quantum-safe pin; §5.2 and §9), RFC-0019 (§3.3), SPEC.md §3.2, §16.2, §16.2a, new §16.2b, §16.5. Track B's implementation PRs (B2–B9) landed the mechanism without touching RFC or SPEC text, per this section's own stated practice; PR B10 applies the amendments §16 lists.
 **Related:** RFC-0019 (Unit Content Integrity), RFC-0022 (Composition Integrity), RFC 10073 (Composite ML-DSA)
 
 Evidence labels used in this document:
@@ -161,6 +161,16 @@ minus `mldsa_public_key_len` is 32, and `signature_len` minus
 valid row for this construction.
 
 ### 3.2 The registry file is not changed by this draft
+
+> **Superseded by Track B, promoted (PR B10).** This section is left as
+> written on 2026-12-08: a record of why the draft did not add the row
+> itself. PR B2 added the row to the file below and loosened the four
+> registry tests from "table equals file" to "every row the
+> implementation claims equals the file's row" (RFC-0032 §4.5), exactly
+> as §10.5 planned; PRs B2–B9 then wired real verification for the row in
+> all four implementations. `conformance/registry/signature-algorithms.json`
+> now has two rows, and the vector file's `proposed_registry_row` is read
+> by those tests.
 
 RFC-0032 §4.2 names `conformance/registry/signature-algorithms.json` as
 the normative machine-readable form. This draft does **not** add the row
@@ -1220,10 +1230,12 @@ Decided in this draft:
 
 ## 16. Amendments to Other Documents
 
-None is applied by this draft. RFC-0032 edited four accepted documents
-ahead of SPEC.md and recorded that as a deviation (RFC-0032 §12.1). This
-RFC returns to the earlier practice: the amendments are listed here and
-applied by the promotion change.
+**Applied by Track B PR B10 (the final PR in this RFC's implementation
+series).** None was applied by this draft itself. RFC-0032 edited four
+accepted documents ahead of SPEC.md and recorded that as a deviation
+(RFC-0032 §12.1). This RFC returned to the earlier practice: the
+amendments were listed here and are now applied, verbatim where this
+table gives exact wording, by the promotion change.
 
 | Document | Change at promotion |
 |----------|---------------------|

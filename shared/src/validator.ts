@@ -165,6 +165,7 @@ const KNOWN_KCP_VERSIONS = new Set([
   "0.31",
   "0.32",
   "0.33",
+  "0.34",
 ]);
 // content_structure vocabularies (RFC-0016, v0.17). Unknown values warn but pass through.
 const VALID_CONTENT_MODALITIES = new Set([

@@ -319,6 +319,9 @@ RFC. Until then the table in §4.3 is the definition.
 | `name` | Requirement | `quantum_safe` | `public_key` after base64 decoding | `signature` after base64 decoding | `construction` |
 |--------|-------------|----------------|-------------------------------------|------------------------------------|----------------|
 | `EdDSA` | Mandatory to implement for verifiers | `false` | exactly 44 bytes: `302a300506032b6570032100` followed by the 32-byte key | exactly 64 bytes | `ed25519-pure` |
+| `ML-DSA-65-Ed25519` | Optional for verifiers | `true` | exactly 2005 bytes: `308207d1300a06082b06010505070630038207c100` followed by the 1952-byte ML-DSA-65 public key and the 32-byte Ed25519 public key | exactly 3373 bytes: the 3309-byte ML-DSA-65 signature followed by the 64-byte Ed25519 signature | `rfc10073-mldsa-ed25519` |
+
+*(Second row added by [RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md) §3, promoted — Track B, PR B10.)*
 
 ```json
 [
@@ -330,18 +333,38 @@ RFC. Until then the table in §4.3 is the definition.
     "signature_len": 64,
     "construction": "ed25519-pure",
     "params": {}
+  },
+  {
+    "name": "ML-DSA-65-Ed25519",
+    "quantum_safe": true,
+    "spki_prefix_hex": "308207d1300a06082b06010505070630038207c100",
+    "public_key_len": 2005,
+    "signature_len": 3373,
+    "construction": "rfc10073-mldsa-ed25519",
+    "params": {
+      "mldsa_parameter_set": "ML-DSA-65",
+      "mldsa_public_key_len": 1952,
+      "mldsa_signature_len": 3309,
+      "label": "COMPSIG-MLDSA65-Ed25519-SHA512",
+      "context": "KCP-MANIFEST-SIG-V1"
+    }
   }
 ]
 ```
 
-This row is what `kcp sign` produces and what all four verifiers accept
-today. Existing `EdDSA` signatures stay valid without change.
+The `EdDSA` row is what `kcp sign` produces by default and what all four
+verifiers accept today; existing `EdDSA` signatures stay valid without
+change. `ML-DSA-65-Ed25519` is optional for verifiers
+(RFC-0033 §3.5): a verifier that does not implement it, or implements it
+but cannot run it in the current runtime, treats it as §5 already
+requires for an algorithm it does not implement.
 
 ### 4.4 Constructions
 
 | `construction` | Verification |
 |----------------|--------------|
 | `ed25519-pure` | Ed25519 verification per RFC 8032 §5.1.7 of `signature` over `M`, with the 32 bytes that follow the prefix as the public key. Pure mode: no context, no pre-hash. |
+| `rfc10073-mldsa-ed25519` | Composite ML-DSA per RFC 10073 §3.3, for a composite whose traditional component is Ed25519 and whose pre-hash is SHA-512. Verifies only if the row's ML-DSA-65 component **and** its Ed25519 component both verify over the message representative `M' = Prefix \|\| Label \|\| len(ctx) \|\| ctx \|\| SHA-512(M)`; the ML-DSA primitive's own context is the row's `Label`, never the application context `ctx` (RFC-0033 §4.1–§4.3). Added by RFC-0033 §4, promoted — Track B, PR B10. |
 
 The set of constructions is closed in the same way as the set of names. A
 row may only name a construction that the registry defines.
@@ -466,10 +489,17 @@ per candidate:
   §4.1): no verified candidate is from a key scoped to that origin.
 - Otherwise the tier is `known`.
 
-The candidate that **determines the tier** is the first candidate, in
-envelope order with the top level first, that has allowlist standing; if
-none has, it is the top-level candidate. This choice is recorded in the
-output (§8) and is part of the determinism contract (C1).
+The candidate that **determines the tier** is the first verified
+candidate, in envelope order with the top level first, that has
+allowlist standing and whose algorithm is quantum-safe (§4.2,
+`quantum_safe`); if there is no such candidate, it is the first
+candidate, in envelope order with the top level first, that has
+allowlist standing, or the top-level candidate if none has. This choice
+is recorded in the output (§8) and is part of the determinism contract
+(C1). *(Revised by [RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md)
+§5.4, promoted — Track B, PR B10. For an envelope with no verified
+quantum-safe candidate the result is identical to the original rule, so
+nothing that verified before RFC-0033 changes.)*
 
 An envelope in which every candidate verifies but none has standing is
 `known`, exactly as a single unknown-key signature is today.
@@ -907,10 +937,17 @@ introduction should point at the later rows as well.
    to accept the signature as valid and give it no allowlist standing
    (`known`). All four verifiers accept it today, and three of them even
    join it against an allowlist entry that also lacks `key_id`.
-2. **`quantum_safe` in the row schema.** It is in the schema so that a
-   later RFC adds a row and not a field. It commits this RFC to a
-   two-valued classification that only a later RFC uses. Remove it here
-   and let that RFC change the schema?
+2. **RESOLVED by [RFC-0033](./RFC-0033-Hybrid-Post-Quantum-Signature-Registration.md)
+   §6.1, promoted (Track B, PR B10).** `quantum_safe` stays in the row
+   schema. A row is quantum-safe if a valid signature under it cannot be
+   forged by an attacker who can break every classical component of the
+   row — including with a quantum computer — as long as the row's
+   post-quantum component and its pre-hash hold; it is set by the
+   registering RFC and is the same in every implementation. The field
+   drives the quantum-safe pin and the `policy.require_quantum_safe`
+   policy (SPEC.md §16.2b) and the render output
+   (`trust.quantum_safe_pinned`, `trust.signature.quantum_safe`). No
+   longer open.
 3. **Conformance numbering.** This draft numbers its clauses C23–C25
    contiguously. The design review assigned C23, C25 (in part) and C26
    and kept C24 for a later RFC (Appendix B). Contiguous numbering was

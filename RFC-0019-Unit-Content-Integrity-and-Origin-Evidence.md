@@ -210,6 +210,14 @@ only as strong as the manifest signature that covers the digest: the
 hash binds the content to the manifest, and the signature binds the
 manifest to a key.
 
+*(Informative, added with RFC-0033, promoted — Track B, PR B10.)* Where
+an envelope carries more than one signature (RFC-0032 §6), that claim is
+only as strong as whichever signature determined the tier (RFC-0032
+§5.4, as revised by RFC-0033 §5.4) — not the strongest candidate the
+envelope happens to carry. A dual-signed manifest's `content_verified:
+true` rests on its `EdDSA` signature unless the consumer has
+quantum-safe pinned the origin (RFC-0018 §4.1).
+
 ### 3.4 Effect on T9
 
 A relocated manifest with per-unit hashes is now inert even when the
