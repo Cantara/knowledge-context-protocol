@@ -139,13 +139,17 @@ function signHybrid(
   const row = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519");
   if (!row) throw new Error("registry has no 'ML-DSA-65-Ed25519' row"); // defensive
 
-  if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
-    throw new Error(
-      `cannot sign with ML-DSA-65-Ed25519: this Node runtime (${process.version}) does not implement it ` +
-        `correctly (RFC-0033 §4.5's self-test failed); RFC-0033 §12.1 requires Node >=24.8.`
-    );
-  }
-
+  // Validate the key FILE'S OWN SHAPE first — unconditionally, on every
+  // runtime — before asking whether this runtime can actually use it
+  // cryptographically. A key file that is not well-formed DER, or whose
+  // components are not what they claim to be, is a mistake in the file
+  // itself and should be reported as such regardless of Node version; a
+  // user on Node 20 who passes a broken key file deserves the same clear
+  // "your key file is malformed" error as one on Node 24, not a confusing
+  // "algorithm not implemented" error that has nothing to do with their
+  // actual mistake. Only once the key file is confirmed well-formed do we
+  // check whether this runtime can use it (just below), right before
+  // actually attempting to use its key material cryptographically.
   let mldsaPrivateKey: KeyObject;
   let ed25519PrivateKey: KeyObject;
   try {
@@ -168,6 +172,13 @@ function signHybrid(
     throw new Error(
       `hybrid key file is malformed: expected an ml-dsa-65 component and an ed25519 component, ` +
         `got '${mldsaPrivateKey.asymmetricKeyType}' and '${ed25519PrivateKey.asymmetricKeyType}'`
+    );
+  }
+
+  if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
+    throw new Error(
+      `cannot sign with ML-DSA-65-Ed25519: this Node runtime (${process.version}) does not implement it ` +
+        `correctly (RFC-0033 §4.5's self-test failed); RFC-0033 §12.1 requires Node >=24.8.`
     );
   }
 
