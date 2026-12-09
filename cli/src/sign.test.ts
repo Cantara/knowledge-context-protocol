@@ -272,6 +272,29 @@ describe("kcp sign — dual composition, --additional-key (RFC-0033 §5.2, PR B6
     return keyPath;
   }
 
+  // For the two CLI-level flag/shape-validation tests below (not gated by
+  // skipIfUnimplemented, since that validation must hold on every Node
+  // version): signDual() rejects on flag pairing or on the top-level
+  // algorithm's SHAPE before it ever reads or parses either key file's
+  // actual content (loadEdDSAKey/loadHybridKey are only reached once those
+  // checks pass) — see sign.ts's signDual(). So a hand-written JSON file in
+  // the same shape `kcp keygen --algorithm ML-DSA-65-Ed25519` produces
+  // (algorithm/mldsa_private_key/ed25519_private_key, RFC-0033 §4.6/PR B6),
+  // with placeholder non-cryptographic base64 content, exercises the exact
+  // same validation path as a real key — without requiring a real ML-DSA-65
+  // keygen (writeHybridKey() above), which needs Node >=24.8 and is what
+  // made these two tests fail on Node 20/22 (this was a test-fixture gap,
+  // not a product bug: the validation itself has no such requirement).
+  function writeSyntheticHybridKeyFile(name = "pq-key.json"): string {
+    const keyPath = join(dir, name);
+    writeFileSync(keyPath, JSON.stringify({
+      algorithm: "ML-DSA-65-Ed25519",
+      mldsa_private_key: Buffer.from("synthetic-placeholder-mldsa-key-material").toString("base64"),
+      ed25519_private_key: Buffer.from("synthetic-placeholder-ed25519-key-material").toString("base64"),
+    }));
+    return keyPath;
+  }
+
   function writeManifest(): string {
     mkdirSync(join(dir, "docs"));
     writeFileSync(join(dir, "docs", "setup.md"), "# Setup\n");
@@ -472,7 +495,7 @@ describe("kcp sign — dual composition, --additional-key (RFC-0033 §5.2, PR B6
     expect(() =>
       signManifestFile({
         manifestPath, keyPath: writeKey(), keyId: "ed-key",
-        additionalKeyPath: writeHybridKey(),
+        additionalKeyPath: writeSyntheticHybridKeyFile(),
       })
     ).toThrow(/--additional-key-id/);
   });
@@ -492,8 +515,8 @@ describe("kcp sign — dual composition, --additional-key (RFC-0033 §5.2, PR B6
     const manifestPath = writeManifest();
     expect(() =>
       signManifestFile({
-        manifestPath, keyPath: writeHybridKey("top.hybrid.json"), keyId: "hybrid-top",
-        additionalKeyPath: writeHybridKey("additional.hybrid.json"), additionalKeyId: "hybrid-additional",
+        manifestPath, keyPath: writeSyntheticHybridKeyFile("top.hybrid.json"), keyId: "hybrid-top",
+        additionalKeyPath: writeSyntheticHybridKeyFile("additional.hybrid.json"), additionalKeyId: "hybrid-additional",
       })
     ).toThrow(/top-level algorithm to be EdDSA/);
   });
