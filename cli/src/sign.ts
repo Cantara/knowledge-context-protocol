@@ -343,6 +343,9 @@ function signDual(
   topKeyFileRaw: string,
   updatedUnits: string[]
 ): SignResult {
+  if (!options.additionalKeyPath) {
+    throw new Error("--additional-key-id requires --additional-key");
+  }
   if (tryReadHybridKeyFile(topKeyFileRaw)) {
     throw new Error(
       "cannot add --additional-key on top of a hybrid --key: additional_signatures requires the " +
@@ -396,7 +399,7 @@ export function signManifestFile(options: SignOptions): SignResult {
   const manifestBytes = readFileSync(options.manifestPath);
   const keyFileRaw = readFileSync(options.keyPath, "utf8");
 
-  if (options.additionalKeyPath) {
+  if (options.additionalKeyPath || options.additionalKeyId) {
     return signDual(options, manifestBytes, keyFileRaw, updatedUnits);
   }
 

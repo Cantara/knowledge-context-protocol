@@ -477,6 +477,17 @@ describe("kcp sign — dual composition, --additional-key (RFC-0033 §5.2, PR B6
     ).toThrow(/--additional-key-id/);
   });
 
+  it("refuses --additional-key-id without a path (the other direction of the CLI's flag pairing) " +
+    "instead of silently dropping it and falling back to single-signature EdDSA", () => {
+    const manifestPath = writeManifest();
+    expect(() =>
+      signManifestFile({
+        manifestPath, keyPath: writeKey(), keyId: "ed-key",
+        additionalKeyId: "hybrid-key",
+      })
+    ).toThrow(/--additional-key/);
+  });
+
   it("refuses a hybrid top-level --key combined with --additional-key (RFC-0032 §6.2 rule 1)", () => {
     const manifestPath = writeManifest();
     expect(() =>
