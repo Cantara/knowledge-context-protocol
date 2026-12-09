@@ -199,6 +199,67 @@ describe("kcp sign — ML-DSA-65-Ed25519 hybrid (RFC-0033 §4.6/§5.1, PR B6)", 
       signManifestFile({ manifestPath, keyPath, keyId: "k" })
     ).toThrow(/hybrid key file is malformed/);
   });
+
+  // Regression (PR #281 review): the capability check must run before the
+  // ML-DSA component is ever parsed, so a key whose Ed25519 component is
+  // genuinely well-formed is never misdiagnosed as "malformed" just because
+  // this runtime can't parse ML-DSA-65 — it must instead get the actionable
+  // "does not implement" error. The ML-DSA component's own bytes below are
+  // never valid (this repo defines no "well-formed but runtime unsupported"
+  // ML-DSA fixture, since generating one requires an ML-DSA-capable Node in
+  // the first place — see writeHybridKey() above), which is exactly the
+  // point: the capability check must short-circuit before that component is
+  // ever touched, so what's in it must not matter.
+  const skipIfImplemented = isAlgorithmImplemented("ML-DSA-65-Ed25519") ? it.skip : it;
+  skipIfImplemented(
+    "on a runtime without ML-DSA-65 support, a well-formed Ed25519 component reports 'does not implement', never 'malformed'",
+    () => {
+      const manifestPath = join(dir, "knowledge.yaml");
+      writeFileSync(manifestPath, "project: test\nversion: 1.0.0\nunits: []\n");
+      const { privateKey: ed25519Key } = generateKeyPairSync("ed25519");
+      const ed25519Der = ed25519Key.export({ type: "pkcs8", format: "der" }).toString("base64");
+      const keyPath = join(dir, "old-runtime-key.json");
+      writeFileSync(
+        keyPath,
+        JSON.stringify({
+          algorithm: "ML-DSA-65-Ed25519",
+          mldsa_private_key: Buffer.from("not a real ml-dsa-65 key").toString("base64"),
+          ed25519_private_key: ed25519Der,
+        })
+      );
+      expect(() =>
+        signManifestFile({ manifestPath, keyPath, keyId: "k" })
+      ).toThrow(/does not implement/);
+      expect(() =>
+        signManifestFile({ manifestPath, keyPath, keyId: "k" })
+      ).not.toThrow(/malformed/);
+    }
+  );
+
+  // Complementary case: once the runtime DOES support ML-DSA-65, a genuinely
+  // malformed ML-DSA component must still be reported as malformed (the
+  // originally-reported bug's case), even though its Ed25519 sibling is fine.
+  skipIfUnimplemented(
+    "on a runtime with ML-DSA-65 support, a malformed ML-DSA component is still reported as malformed",
+    () => {
+      const manifestPath = join(dir, "knowledge.yaml");
+      writeFileSync(manifestPath, "project: test\nversion: 1.0.0\nunits: []\n");
+      const { privateKey: ed25519Key } = generateKeyPairSync("ed25519");
+      const ed25519Der = ed25519Key.export({ type: "pkcs8", format: "der" }).toString("base64");
+      const keyPath = join(dir, "bad-mldsa-key.json");
+      writeFileSync(
+        keyPath,
+        JSON.stringify({
+          algorithm: "ML-DSA-65-Ed25519",
+          mldsa_private_key: Buffer.from("not a real ml-dsa-65 key").toString("base64"),
+          ed25519_private_key: ed25519Der,
+        })
+      );
+      expect(() =>
+        signManifestFile({ manifestPath, keyPath, keyId: "k" })
+      ).toThrow(/hybrid key file is malformed/);
+    }
+  );
 });
 
 describe("kcp validate: content_hash (RFC-0019 §3.1)", () => {

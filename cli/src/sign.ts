@@ -139,25 +139,12 @@ function signHybrid(
   const row = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519");
   if (!row) throw new Error("registry has no 'ML-DSA-65-Ed25519' row"); // defensive
 
-  // Validate the key FILE'S OWN SHAPE first — unconditionally, on every
-  // runtime — before asking whether this runtime can actually use it
-  // cryptographically. A key file that is not well-formed DER, or whose
-  // components are not what they claim to be, is a mistake in the file
-  // itself and should be reported as such regardless of Node version; a
-  // user on Node 20 who passes a broken key file deserves the same clear
-  // "your key file is malformed" error as one on Node 24, not a confusing
-  // "algorithm not implemented" error that has nothing to do with their
-  // actual mistake. Only once the key file is confirmed well-formed do we
-  // check whether this runtime can use it (just below), right before
-  // actually attempting to use its key material cryptographically.
-  let mldsaPrivateKey: KeyObject;
+  // Validate the Ed25519 component's shape FIRST, unconditionally, on every
+  // runtime: Ed25519 is supported everywhere this CLI runs, so parsing it
+  // is never runtime-dependent, and a malformed Ed25519 component is always
+  // a genuine mistake in the key file.
   let ed25519PrivateKey: KeyObject;
   try {
-    mldsaPrivateKey = createPrivateKey({
-      key: Buffer.from(hybridKeyFile.mldsa_private_key, "base64"),
-      format: "der",
-      type: "pkcs8",
-    });
     ed25519PrivateKey = createPrivateKey({
       key: Buffer.from(hybridKeyFile.ed25519_private_key, "base64"),
       format: "der",
@@ -168,17 +155,43 @@ function signHybrid(
       `hybrid key file is malformed: ${err instanceof Error ? err.message : String(err)}`
     );
   }
-  if (mldsaPrivateKey.asymmetricKeyType !== "ml-dsa-65" || ed25519PrivateKey.asymmetricKeyType !== "ed25519") {
+  if (ed25519PrivateKey.asymmetricKeyType !== "ed25519") {
     throw new Error(
-      `hybrid key file is malformed: expected an ml-dsa-65 component and an ed25519 component, ` +
-        `got '${mldsaPrivateKey.asymmetricKeyType}' and '${ed25519PrivateKey.asymmetricKeyType}'`
+      `hybrid key file is malformed: expected an ed25519 component, got '${ed25519PrivateKey.asymmetricKeyType}'`
     );
   }
 
+  // Only now ask whether THIS runtime can use ML-DSA-65 at all. Parsing the
+  // ML-DSA component is itself the runtime-dependent operation (Node <24.8
+  // either doesn't recognize the OID, or recognizes it inconsistently) — so
+  // checking capability before attempting that parse keeps a well-formed
+  // key on an old runtime from being misdiagnosed as a malformed file. A
+  // user on Node 20/22 with a perfectly good hybrid key gets the actionable
+  // "upgrade Node" message, not a false "your key file is corrupt" one.
   if (!isAlgorithmImplemented("ML-DSA-65-Ed25519")) {
     throw new Error(
       `cannot sign with ML-DSA-65-Ed25519: this Node runtime (${process.version}) does not implement it ` +
         `correctly (RFC-0033 §4.5's self-test failed); RFC-0033 §12.1 requires Node >=24.8.`
+    );
+  }
+
+  // The runtime supports ML-DSA-65, so it's now safe to attribute any parse
+  // failure on this component to the key file itself, not to the runtime.
+  let mldsaPrivateKey: KeyObject;
+  try {
+    mldsaPrivateKey = createPrivateKey({
+      key: Buffer.from(hybridKeyFile.mldsa_private_key, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+  } catch (err) {
+    throw new Error(
+      `hybrid key file is malformed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (mldsaPrivateKey.asymmetricKeyType !== "ml-dsa-65") {
+    throw new Error(
+      `hybrid key file is malformed: expected an ml-dsa-65 component, got '${mldsaPrivateKey.asymmetricKeyType}'`
     );
   }
 
