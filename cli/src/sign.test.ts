@@ -1,5 +1,6 @@
 // Tests for kcp sign (RFC-0018 §4.2 detached profile, RFC-0019 §3.1 hash refresh,
-// RFC-0033 §4.6/§5.1 hybrid detached profile — PR B6)
+// RFC-0033 §4.6/§5.1 hybrid detached profile — PR B6;
+// RFC-0033 §5.2 dual composition — PR B6b)
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -260,6 +261,252 @@ describe("kcp sign — ML-DSA-65-Ed25519 hybrid (RFC-0033 §4.6/§5.1, PR B6)", 
       ).toThrow(/hybrid key file is malformed/);
     }
   );
+});
+
+describe("kcp sign — dual composition, --additional-key (RFC-0033 §5.2, PR B6b)", () => {
+  const skipIfUnimplemented = isAlgorithmImplemented("ML-DSA-65-Ed25519") ? it : it.skip;
+
+  function writeHybridKey(name = "pq-key.json"): string {
+    const keyPath = join(dir, name);
+    generateKeypairFile({ algorithm: "ML-DSA-65-Ed25519", out: keyPath });
+    return keyPath;
+  }
+
+  function writeManifest(): string {
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "docs", "setup.md"), "# Setup\n");
+    const manifestPath = join(dir, "knowledge.yaml");
+    writeFileSync(manifestPath, HASHED_MANIFEST);
+    return manifestPath;
+  }
+
+  skipIfUnimplemented(
+    "round trip: keygen both key types, dual-sign a real manifest, the EXISTING, unmodified " +
+      "verifyEnvelope reports BOTH components correctly (top verified via EdDSA, additional via the hybrid)",
+    () => {
+      const manifestPath = writeManifest();
+
+      const result = signManifestFile({
+        manifestPath,
+        keyPath: writeKey(),
+        keyId: "cantara-repos-2026",
+        additionalKeyPath: writeHybridKey(),
+        additionalKeyId: "cantara-repos-2027-pq",
+        updateHashes: true,
+      });
+      expect(result.updatedUnits).toEqual(["setup"]);
+      expect(result.keyId).toBe("cantara-repos-2026");
+      expect(result.additional).toBeDefined();
+      expect(result.additional?.keyId).toBe("cantara-repos-2027-pq");
+
+      const envelope = JSON.parse(readFileSync(result.sigPath, "utf8"));
+      expect(envelope.algorithm).toBe("EdDSA");
+      expect(envelope.key_id).toBe("cantara-repos-2026");
+      expect(envelope.public_key).toBe(result.publicKey);
+      expect(envelope.additional_signatures).toHaveLength(1);
+      expect(envelope.additional_signatures[0].algorithm).toBe("ML-DSA-65-Ed25519");
+      expect(envelope.additional_signatures[0].key_id).toBe("cantara-repos-2027-pq");
+      expect(envelope.additional_signatures[0].public_key).toBe(result.additional?.publicKey);
+
+      // The round-trip claim: verification goes through shared/src/signature.ts's
+      // own verifyEnvelope — the exact function `kcp render` calls — not a
+      // parallel check written for this test, and it is not modified by this PR.
+      const manifestBytes = readFileSync(manifestPath);
+      const sigRaw = readFileSync(result.sigPath);
+      const verified = verifyEnvelope(manifestBytes, sigRaw);
+      expect(verified.outcome).toBe("verified");
+      if (verified.outcome !== "verified") return;
+      expect(verified.unsupported).toEqual([]);
+      expect(verified.candidates).toHaveLength(2);
+
+      const top = verified.candidates.find((c) => c.isTop);
+      const additional = verified.candidates.find((c) => !c.isTop);
+      expect(top?.algorithm).toBe("EdDSA");
+      expect(top?.key_id).toBe("cantara-repos-2026");
+      expect(additional?.algorithm).toBe("ML-DSA-65-Ed25519");
+      expect(additional?.key_id).toBe("cantara-repos-2027-pq");
+
+      // And the full consumer path: both keys allowlisted and scoped — the
+      // hybrid candidate's scope quantum-safe pins the origin (RFC-0033 §6.2)
+      // and determines the tier (§5.4), while the EdDSA signature keeps every
+      // pre-RFC-0033 consumer that ignores additional_signatures working.
+      const ORIGIN = "github.com/testorg/pqc-dual-sign";
+      const keysPath = join(dir, "trusted-keys.yaml");
+      writeFileSync(keysPath, yaml.dump({
+        version: 1,
+        keys: [
+          { key_id: "cantara-repos-2026", algorithm: "EdDSA", public_key: result.publicKey,
+            scope: { domains: [ORIGIN] } },
+          { key_id: "cantara-repos-2027-pq", algorithm: "ML-DSA-65-Ed25519",
+            public_key: result.additional?.publicKey, scope: { domains: [ORIGIN] } },
+        ],
+      }));
+      const render = renderManifest({ manifestPath, keysPath, origin: ORIGIN });
+      expect(render.ok).toBe(true);
+      if (!render.ok) return;
+      const doc = yaml.load(render.text) as Record<string, any>;
+      expect(doc.trust.tier).toBe("trusted");
+      expect(doc.trust.quantum_safe_pinned).toBe(true);
+      expect(doc.trust.signature.algorithm).toBe("ML-DSA-65-Ed25519");
+      expect(doc.trust.signature.key_id).toBe("cantara-repos-2027-pq");
+      expect(doc.trust.signature.quantum_safe).toBe(true);
+      // The EdDSA top-level signature is still reported, as `additional`
+      // (RFC-0032 §8 / RFC-0033 §9) — not dropped because the hybrid
+      // candidate determined the tier.
+      expect(doc.trust.signature.additional).toEqual([
+        { key_id: "cantara-repos-2026", algorithm: "EdDSA", quantum_safe: false, status: "valid" },
+      ]);
+    }
+  );
+
+  skipIfUnimplemented(
+    "tamper independence: damaging ONLY the top-level EdDSA signature still reports the hybrid " +
+      "additional candidate as verified (RFC-0032 §6's additional_signatures independence)",
+    () => {
+      const manifestPath = writeManifest();
+      const result = signManifestFile({
+        manifestPath,
+        keyPath: writeKey(),
+        keyId: "ed-key",
+        additionalKeyPath: writeHybridKey(),
+        additionalKeyId: "hybrid-key",
+      });
+      const envelope = JSON.parse(readFileSync(result.sigPath, "utf8"));
+      // Flip one base64 character in the top-level signature only.
+      const sigBytes = Buffer.from(envelope.signature, "base64");
+      sigBytes[sigBytes.length - 1] ^= 0xff;
+      envelope.signature = sigBytes.toString("base64");
+      writeFileSync(result.sigPath, JSON.stringify(envelope));
+
+      const manifestBytes = readFileSync(manifestPath);
+      const verified = verifyEnvelope(manifestBytes, readFileSync(result.sigPath));
+      // RFC-0032 §6.3: "The top-level signature is never skipped. If the
+      // verifier cannot verify it, the tier is `failed`, whatever the
+      // additional entries contain" — so the ENVELOPE outcome is `failed`,
+      // but the point of this test is that it is failed because of the top
+      // level specifically, not because the hybrid half is somehow also
+      // broken by a change to an entirely different signature.
+      expect(verified.outcome).toBe("failed");
+
+      // Confirm the hybrid half, taken on its own (as `additional_signatures`
+      // alone, the shape RFC-0032 §6.2 defines it to be verified in), still
+      // verifies — i.e. damaging the EdDSA half did not touch it.
+      const hybridOnly = JSON.parse(JSON.stringify(envelope.additional_signatures[0]));
+      const hybridOnlyVerified = verifyEnvelope(
+        manifestBytes,
+        Buffer.from(JSON.stringify(hybridOnly))
+      );
+      expect(hybridOnlyVerified.outcome).toBe("verified");
+    }
+  );
+
+  skipIfUnimplemented(
+    "tamper independence: damaging ONLY the additional hybrid signature fails the whole envelope, " +
+      "while the top-level EdDSA signature on its own (without the broken entry) still verifies " +
+      "(RFC-0032 §6's additional_signatures independence, the other direction)",
+    () => {
+      const manifestPath = writeManifest();
+      const result = signManifestFile({
+        manifestPath,
+        keyPath: writeKey(),
+        keyId: "ed-key",
+        additionalKeyPath: writeHybridKey(),
+        additionalKeyId: "hybrid-key",
+      });
+      const envelope = JSON.parse(readFileSync(result.sigPath, "utf8"));
+      const topOnlySigRaw = Buffer.from(JSON.stringify({
+        key_id: envelope.key_id, algorithm: envelope.algorithm,
+        public_key: envelope.public_key, signature: envelope.signature,
+      }));
+      const manifestBytes = readFileSync(manifestPath);
+      // The untouched top-level signature verifies on its own.
+      expect(verifyEnvelope(manifestBytes, topOnlySigRaw).outcome).toBe("verified");
+
+      // Now damage only the additional hybrid signature in the full envelope.
+      const sigBytes = Buffer.from(envelope.additional_signatures[0].signature, "base64");
+      sigBytes[sigBytes.length - 1] ^= 0xff;
+      envelope.additional_signatures[0].signature = sigBytes.toString("base64");
+      writeFileSync(result.sigPath, JSON.stringify(envelope));
+
+      // RFC-0032 §6.3: "Every additional entry whose algorithm the verifier
+      // implements is verified. If one of them fails ... the tier is
+      // `failed`" — even though the top-level EdDSA signature by itself is
+      // fine (just confirmed above).
+      const verified = verifyEnvelope(manifestBytes, readFileSync(result.sigPath));
+      expect(verified.outcome).toBe("failed");
+    }
+  );
+
+  skipIfUnimplemented(
+    "refuses to produce a dual signature when the hybrid key's Ed25519 component is the same key " +
+      "as the top-level EdDSA key (RFC-0033 §5.3 key independence)",
+    () => {
+      const manifestPath = writeManifest();
+      const { privateKey: sharedEd25519 } = generateKeyPairSync("ed25519");
+      const edKeyPath = join(dir, "shared.pem");
+      writeFileSync(edKeyPath, sharedEd25519.export({ type: "pkcs8", format: "pem" }));
+
+      // Build a hybrid key file whose Ed25519 component is literally the
+      // same key as edKeyPath, using real ML-DSA-65 keygen for the other
+      // half (keygen.ts always generates an independent one; this
+      // hand-assembles a key file to deliberately violate §5.3 for the test).
+      const { privateKey: mldsaPrivateKey } = generateKeyPairSync("ml-dsa-65");
+      const hybridKeyPath = join(dir, "reused.hybrid.json");
+      writeFileSync(hybridKeyPath, JSON.stringify({
+        algorithm: "ML-DSA-65-Ed25519",
+        mldsa_private_key: (mldsaPrivateKey.export({ type: "pkcs8", format: "der" }) as Buffer).toString("base64"),
+        ed25519_private_key: (sharedEd25519.export({ type: "pkcs8", format: "der" }) as Buffer).toString("base64"),
+      }));
+
+      expect(() =>
+        signManifestFile({
+          manifestPath, keyPath: edKeyPath, keyId: "ed-key",
+          additionalKeyPath: hybridKeyPath, additionalKeyId: "hybrid-key",
+        })
+      ).toThrow(/RFC-0033 §5.3/);
+    }
+  );
+
+  it("refuses --additional-key without an id (programmatic call, mirrors the CLI's own flag pairing)", () => {
+    const manifestPath = writeManifest();
+    expect(() =>
+      signManifestFile({
+        manifestPath, keyPath: writeKey(), keyId: "ed-key",
+        additionalKeyPath: writeHybridKey(),
+      })
+    ).toThrow(/--additional-key-id/);
+  });
+
+  it("refuses --additional-key-id without a path (the other direction of the CLI's flag pairing) " +
+    "instead of silently dropping it and falling back to single-signature EdDSA", () => {
+    const manifestPath = writeManifest();
+    expect(() =>
+      signManifestFile({
+        manifestPath, keyPath: writeKey(), keyId: "ed-key",
+        additionalKeyId: "hybrid-key",
+      })
+    ).toThrow(/--additional-key/);
+  });
+
+  it("refuses a hybrid top-level --key combined with --additional-key (RFC-0032 §6.2 rule 1)", () => {
+    const manifestPath = writeManifest();
+    expect(() =>
+      signManifestFile({
+        manifestPath, keyPath: writeHybridKey("top.hybrid.json"), keyId: "hybrid-top",
+        additionalKeyPath: writeHybridKey("additional.hybrid.json"), additionalKeyId: "hybrid-additional",
+      })
+    ).toThrow(/top-level algorithm to be EdDSA/);
+  });
+
+  it("refuses an --additional-key that is not a hybrid key file", () => {
+    const manifestPath = writeManifest();
+    expect(() =>
+      signManifestFile({
+        manifestPath, keyPath: writeKey(), keyId: "ed-key",
+        additionalKeyPath: writeKey(), additionalKeyId: "another-ed-key",
+      })
+    ).toThrow(/must be a hybrid key file/);
+  });
 });
 
 describe("kcp validate: content_hash (RFC-0019 §3.1)", () => {

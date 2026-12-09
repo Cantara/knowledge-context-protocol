@@ -16,7 +16,7 @@ Commands:
   validate [file]         Validate a knowledge.yaml manifest (default: knowledge.yaml; --strict: warnings fail too)
   render [file]           Render a manifest into a trust-tiered artifact (RFC-0018, default: knowledge.yaml)
   keygen                  Generate a signing key pair (--algorithm EdDSA, default, or ML-DSA-65-Ed25519, RFC-0033 §3)
-  sign [file]             Sign a manifest (RFC-0018 §4.2 EdDSA, or RFC-0033 §4.6 hybrid by key shape; default: knowledge.yaml)
+  sign [file]             Sign a manifest (RFC-0018 §4.2 EdDSA, or RFC-0033 §4.6 hybrid by key shape, or §5.2 dual with --additional-key; default: knowledge.yaml)
   query <question>        Simulate agent search against a manifest
   stats                   Show KCP usage statistics (queries, units, tokens saved)
 
@@ -34,6 +34,8 @@ Options:
   --algorithm <name>  Registered algorithm for keygen: "EdDSA" (default) or "ML-DSA-65-Ed25519" (RFC-0033 §3.1)
   --key <path>        Private key file for sign — an Ed25519 PEM (PKCS#8) or a keygen hybrid key file; the file's own shape picks the algorithm
   --key-id <id>       Allowlist key id recorded in the signature (sign)
+  --additional-key <path>     Second key for sign: a keygen hybrid key file, added to additional_signatures alongside a top-level EdDSA --key (RFC-0033 §5.2 dual composition)
+  --additional-key-id <id>   Allowlist key id recorded for --additional-key's signature; required together with --additional-key
   --strict            validate: exit 1 on warnings as well as errors (for CI)
   --update-hashes     Recompute declared content_hash values before signing (RFC-0019 §3.1)
   --days <n>          Reporting window in days for stats (default: 30)
@@ -55,6 +57,8 @@ Examples:
   npx @cantara.no/kcp keygen --algorithm ML-DSA-65-Ed25519 --out pq-key.json    # hybrid key pair (RFC-0033)
   npx @cantara.no/kcp sign --key signing-key.pem --key-id my-org-2026          # EdDSA signature
   npx @cantara.no/kcp sign --key pq-key.json --key-id my-org-2027-pq          # hybrid signature
+  npx @cantara.no/kcp sign --key signing-key.pem --key-id my-org-2026 \
+    --additional-key pq-key.json --additional-key-id my-org-2027-pq          # dual signature (RFC-0033 §5.2)
   npx @cantara.no/kcp query "how do I deploy?"         # simulate agent search
   npx @cantara.no/kcp query "authentication" --file docs/knowledge.yaml
   npx @cantara.no/kcp stats                            # usage stats for last 30 days
@@ -89,6 +93,8 @@ async function main(): Promise<void> {
       algorithm:          { type: "string" },
       key:                { type: "string" },
       "key-id":           { type: "string" },
+      "additional-key":   { type: "string" },
+      "additional-key-id": { type: "string" },
       "update-hashes":    { type: "boolean", default: false },
       strict:             { type: "boolean", default: false },
     },
@@ -162,12 +168,18 @@ async function main(): Promise<void> {
       process.stderr.write("Error: sign requires --key <ed25519.pem> and --key-id <id>\n");
       process.exit(1);
     }
+    if (!!values["additional-key"] !== !!values["additional-key-id"]) {
+      process.stderr.write("Error: --additional-key and --additional-key-id must be given together\n");
+      process.exit(1);
+    }
     runSign({
       manifestPath,
       keyPath: values.key as string,
       keyId:   values["key-id"] as string,
       updateHashes: values["update-hashes"] as boolean,
       out:     values.out as string | undefined,
+      additionalKeyPath: values["additional-key"] as string | undefined,
+      additionalKeyId:   values["additional-key-id"] as string | undefined,
     });
     return;
   }
