@@ -46,7 +46,20 @@ final class KcpIntegrity {
 
     enum Tier { TRUSTED, KNOWN, UNSIGNED, FAILED }
 
-    record SignatureStatus(Tier tier, String keyId, String reason) {}
+    /**
+     * {@code algorithm}/{@code quantumSafe} (RFC-0033 S9) describe the DETERMINING
+     * candidate — mirrors {@code cli/src/render.ts}'s {@code trust.signature.algorithm}/
+     * {@code .quantum_safe}. Both are {@code null} whenever {@code tier} is
+     * {@code UNSIGNED} or {@code FAILED} (no determining candidate exists). This bridge
+     * implements neither scopes nor origin pinning (S6.5 is CLI-only), so there is no
+     * quantum-safe PIN to report here — only whether the signature that actually
+     * determined this tier happens to be quantum-safe.
+     */
+    record SignatureStatus(Tier tier, String keyId, String reason, String algorithm, Boolean quantumSafe) {
+        SignatureStatus(Tier tier, String keyId, String reason) {
+            this(tier, keyId, reason, null, null);
+        }
+    }
 
     private static Yaml yamlReader() {
         return new Yaml(new SafeConstructor(new LoaderOptions()));
@@ -96,8 +109,10 @@ final class KcpIntegrity {
         // additional candidate this runtime does not implement is recorded and
         // surfaced (S6.3) but never fatal and never contributes to the tier; an
         // additional candidate this runtime DOES implement is fatal if it fails,
-        // exactly like the top level.
-        KcpSignatureEnvelope.Candidate determining = null;
+        // exactly like the top level. Every verified candidate with allowlist
+        // standing is collected (not just the first) so the ranking below — RFC-0033
+        // S5.4 — can prefer a later quantum-safe one over an earlier classical one.
+        List<KcpSignatureEnvelope.Candidate> standing = new ArrayList<>();
         for (int idx = 0; idx < candidates.size(); idx++) {
             KcpSignatureEnvelope.Candidate c = candidates.get(idx);
             boolean isTop = idx == 0;
@@ -121,16 +136,42 @@ final class KcpIntegrity {
             }
 
             // result == VALID
-            if (determining == null
-                    && isAllowlisted(keysPath, c.keyId(), c.algorithm(), c.publicKeyB64())) {
-                determining = c;
+            if (isAllowlisted(keysPath, c.keyId(), c.algorithm(), c.publicKeyB64())) {
+                standing.add(c);
             }
         }
 
-        if (determining != null) {
-            return new SignatureStatus(Tier.TRUSTED, determining.keyId(), null);
+        // RFC-0033 S5.4: the first candidate with standing that is ALSO
+        // quantum-safe; else the first with standing at all (RFC-0032's original
+        // rule, unchanged) — mirrors cli/src/render.ts's `determineCandidate` and
+        // kcp_mcp.integrity.verify_manifest_signature's equivalent ranking, so all
+        // three agree on which candidate a dual-signed manifest is reported under.
+        KcpSignatureEnvelope.Candidate determining = null;
+        for (KcpSignatureEnvelope.Candidate c : standing) {
+            if (isQuantumSafe(c.algorithm())) {
+                determining = c;
+                break;
+            }
         }
-        return new SignatureStatus(Tier.KNOWN, envelope.top().keyId(), null);
+        if (determining == null && !standing.isEmpty()) {
+            determining = standing.get(0);
+        }
+
+        if (determining != null) {
+            return new SignatureStatus(Tier.TRUSTED, determining.keyId(), null,
+                    determining.algorithm(), isQuantumSafe(determining.algorithm()));
+        }
+        String topAlgorithm = envelope.top().algorithm();
+        return new SignatureStatus(Tier.KNOWN, envelope.top().keyId(), null,
+                topAlgorithm, isQuantumSafe(topAlgorithm));
+    }
+
+    /** True if {@code algorithm} names a PRODUCTION_TABLE row whose {@code quantumSafe}
+     *  field is {@code true} (RFC-0033 S3.1/S6.1). False for an unregistered name. */
+    private static boolean isQuantumSafe(String algorithm) {
+        KcpSignatureRegistry.AlgorithmRow row =
+                KcpSignatureRegistry.lookup(KcpSignatureRegistry.PRODUCTION_TABLE, algorithm);
+        return row != null && row.quantumSafe();
     }
 
     /**

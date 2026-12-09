@@ -583,6 +583,14 @@ class SignatureStatus(NamedTuple):
     tier: str  # "trusted" | "known" | "unsigned" | "failed"
     key_id: Optional[str] = None
     reason: Optional[str] = None
+    # RFC-0033 S9: the determining candidate's real registry algorithm and
+    # its quantum_safe row value — mirrors cli/src/render.ts's
+    # `trust.signature.algorithm`/`.quantum_safe`. This bridge implements
+    # neither scopes nor origin pinning (S6.5 is CLI-only), so there is no
+    # quantum-safe PIN to report here, only whether the signature that
+    # actually determined this tier happens to be quantum-safe.
+    algorithm: Optional[str] = None
+    quantum_safe: Optional[bool] = None
 
 
 class EnvelopeError(ValueError):
@@ -842,9 +850,18 @@ def verify_manifest_signature(
     candidate whose algorithm IS registered here is also verified, and a
     failing one is equally fatal; one whose algorithm is not registered
     here is recorded as unsupported and surfaced as a warning, never
-    silently dropped (§6.3). Tier is "trusted" if any verified candidate,
-    in envelope order (top level first), has allowlist standing (§5.3);
-    otherwise "known".
+    silently dropped (§6.3). Tier is "trusted" if any verified candidate has
+    allowlist standing (§5.3); otherwise "known".
+
+    The DETERMINING candidate — the one whose key_id/algorithm/quantum_safe
+    is reported — follows RFC-0032 §5.4 as revised by RFC-0033 §5.4: the
+    first verified candidate, in envelope order (top level first), that has
+    standing AND is quantum-safe; if there is none, the first with standing
+    (RFC-0032's original rule); if no candidate has standing at all, the
+    top-level candidate. This bridge has no scopes, so there is no
+    quantum-safe PIN here (RFC-0033 §6.5 confines the pin to the renderer)
+    — only this ranking, which is unconditional and applies whether or not
+    anything is pinned anywhere.
     """
     sig_path = manifest_path.with_name(manifest_path.name + ".sig")
     if not sig_path.exists():
@@ -902,14 +919,33 @@ def verify_manifest_signature(
         verified.append(candidate)
 
     allowlist = _load_allowlist(keys_path)
-    for candidate in verified:
-        if _has_allowlist_standing(candidate, allowlist):
-            return SignatureStatus(tier="trusted", key_id=candidate.get("key_id"))
+    standing = [c for c in verified if _has_allowlist_standing(c, allowlist)]
+
+    def algorithm_info(candidate: dict) -> tuple[Optional[str], Optional[bool]]:
+        algorithm = candidate.get("algorithm")
+        row = REGISTRY.get(algorithm)
+        return algorithm, (bool(row["quantum_safe"]) if row is not None else None)
+
+    # RFC-0033 §5.4: prefer the first candidate with standing that is ALSO
+    # quantum-safe over the first with standing that is not — even though
+    # this bridge has no pin to enforce, it must still agree with the
+    # renderer on WHICH candidate determines the tier, so a dual-signed
+    # manifest is reported as determined by its hybrid signature here too,
+    # not just in `kcp render`.
+    quantum_safe_standing = [c for c in standing if algorithm_info(c)[1]]
+    determining = quantum_safe_standing[0] if quantum_safe_standing else (standing[0] if standing else None)
+
+    if determining is not None:
+        algorithm, quantum_safe = algorithm_info(determining)
+        return SignatureStatus(
+            tier="trusted", key_id=determining.get("key_id"), algorithm=algorithm, quantum_safe=quantum_safe
+        )
 
     # §5.4: no verified candidate has standing -> "known", reported under
     # the candidate that determines the tier when none has standing: the
     # top-level candidate.
-    return SignatureStatus(tier="known", key_id=envelope.get("key_id"))
+    algorithm, quantum_safe = algorithm_info(envelope)
+    return SignatureStatus(tier="known", key_id=envelope.get("key_id"), algorithm=algorithm, quantum_safe=quantum_safe)
 
 
 class ContentVerification(NamedTuple):

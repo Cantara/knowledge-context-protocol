@@ -624,9 +624,74 @@ describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction r
       // candidate alone carries the envelope to "verified".
       expect(result.outcome).toBe("verified");
       if (result.outcome !== "verified") return;
-      expect(result.unsupported).toEqual([{ key_id: "pq-1", algorithm: "ML-DSA-65-Ed25519" }]);
+      expect(result.unsupported).toEqual([{ key_id: "pq-1", algorithm: "ML-DSA-65-Ed25519", position: 1 }]);
       return;
     }
     expect(result.outcome).toBe("failed");
+  });
+
+  const skipIfUnimplemented = isAlgorithmImplemented("ML-DSA-65-Ed25519") ? it : it.skip;
+
+  skipIfUnimplemented(
+    "RFC-0033 §5.4: verifyManifestSignature reports the hybrid additional candidate as " +
+      "determining, with quantumSafe true, even when the EdDSA top level also has standing",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "kcp-ts-integrity-qs-"));
+      try {
+        const v = vectorFile.vectors.find((vec: { name: string }) => vec.name === "kcp-valid")!;
+        const manifestPath = join(dir, "knowledge.yaml");
+        const manifestBytes = Buffer.from(v.message_b64, "base64");
+        writeFileSync(manifestPath, manifestBytes);
+
+        const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+        const topPublicKeyB64 = publicKey.export({ format: "der", type: "spki" }).toString("base64");
+        const topSignature = cryptoSign(null, manifestBytes, privateKey).toString("base64");
+        const envelope = {
+          key_id: "top-key", algorithm: "EdDSA", public_key: topPublicKeyB64, signature: topSignature,
+          additional_signatures: [
+            { key_id: "pq-key", algorithm: v.algorithm, public_key: v.public_key, signature: v.signature },
+          ],
+        };
+        writeFileSync(`${manifestPath}.sig`, JSON.stringify(envelope));
+
+        const keysPath = join(dir, "trusted-keys.yaml");
+        writeFileSync(
+          keysPath,
+          `keys:\n  - key_id: top-key\n    public_key: "${topPublicKeyB64}"\n` +
+            `  - key_id: pq-key\n    algorithm: ML-DSA-65-Ed25519\n    public_key: "${v.public_key}"\n`
+        );
+
+        const status = verifyManifestSignature(manifestPath, keysPath);
+        expect(status.tier).toBe("trusted");
+        if (status.tier !== "trusted") return;
+        // The hybrid candidate determines the tier, even though it comes
+        // SECOND in the envelope and the top-level EdDSA key also has
+        // standing.
+        expect(status.keyId).toBe("pq-key");
+        expect(status.algorithm).toBe("ML-DSA-65-Ed25519");
+        expect(status.quantumSafe).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("verifyManifestSignature reports quantumSafe: false for an EdDSA-only trusted manifest", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kcp-ts-integrity-qs-"));
+    try {
+      const manifestPath = join(dir, "knowledge.yaml");
+      writeFileSync(manifestPath, "project: x\n");
+      const sig = signManifest(manifestPath);
+      const keysPath = join(dir, "trusted-keys.yaml");
+      writeFileSync(keysPath, `keys:\n  - key_id: ${sig.key_id}\n    public_key: "${sig.public_key}"\n`);
+
+      const status = verifyManifestSignature(manifestPath, keysPath);
+      expect(status.tier).toBe("trusted");
+      if (status.tier !== "trusted") return;
+      expect(status.algorithm).toBe("EdDSA");
+      expect(status.quantumSafe).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

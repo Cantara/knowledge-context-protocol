@@ -31,8 +31,11 @@ import { computeContentDigest, HASH_ALGORITHMS } from "./validator.js";
 import {
   allowlistKeyMatch,
   determineCandidate,
+  isQuantumSafeAlgorithm,
+  isRegisteredAlgorithm,
   verifyEnvelope,
   type AllowlistEntryLike,
+  type UnsupportedCandidateInfo,
   type VerifiedCandidateInfo,
 } from "./signature.js";
 
@@ -43,7 +46,10 @@ const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
 const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
 export const RENDERER_VERSION = "kcp-cli 0.33.0";
-export const RENDER_SCHEMA = "kcp-render-schema-0.2";
+// RFC-0033 §9 bumps the render schema: `trust.quantum_safe_pinned`,
+// `trust.signature.quantum_safe`, and `trust.signature.additional` (closing
+// the RFC-0032 §8/§6.3/C25 gap §9's "State of the renderer today" documents).
+export const RENDER_SCHEMA = "kcp-render-schema-0.3";
 export const DEFAULT_KEYS_PATH = join(homedir(), ".kcp", "trusted-keys.yaml");
 
 const KNOWN_KINDS = ["knowledge", "schema", "policy", "service", "executable", "skill"];
@@ -209,23 +215,60 @@ interface AllowlistKey extends AllowlistEntryLike {
   scope?: { domains?: string[] };
 }
 
+/** RFC-0033 §7.1: the allowlist file's optional `policy` block. */
+interface AllowlistPolicy {
+  require_quantum_safe?: unknown;
+}
+
 interface Allowlist {
   keys?: AllowlistKey[];
+  policy?: AllowlistPolicy;
+}
+
+/** One entry of `trust.signature.additional` (RFC-0032 §8, RFC-0033 §9) —
+ *  every verified-but-not-determining or unsupported candidate, surfaced
+ *  rather than silently dropped (RFC-0032 §6.3, C25; this is the renderer
+ *  gap RFC-0033 §9 names and this PR closes). */
+export interface AdditionalSignatureInfo {
+  key_id: string;
+  algorithm: string;
+  /** Absent when `algorithm` is not a registered name (RFC-0033 §9: "absent
+   *  for an entry whose algorithm is not a registered name") — true for an
+   *  `unsupported` candidate whose algorithm this runtime has never heard
+   *  of, as opposed to one this runtime merely cannot run yet (§4.5). */
+  quantum_safe?: boolean;
+  status: "valid" | "unknown-key" | "unsupported";
 }
 
 interface TierDecision {
   tier: RenderTier | "failed";
   pinned: boolean;
+  /** RFC-0033 §6.2/§9: always present — `false` means the quantum-safe-pin
+   *  rule was evaluated and no pin applied to this origin, never "this
+   *  renderer predates RFC-0033" (§9: "A consumer that expects a pin and
+   *  sees the field missing is reading the output of a renderer that
+   *  predates this RFC"). */
+  quantumSafePinned: boolean;
   status: "valid" | "unknown-key" | "absent" | "invalid";
   keyId?: string;
-  /** The determining candidate's algorithm (RFC-0032 §5.4) — absent exactly
-   *  when status is "absent" (no signature at all). Never hardcoded
-   *  (RFC-0032 §8: render output must report the real verified algorithm). */
+  /** The determining candidate's algorithm (RFC-0032 §5.4, revised by
+   *  RFC-0033 §5.4) — absent exactly when status is "absent" (no signature
+   *  at all). Never hardcoded (RFC-0032 §8: render output must report the
+   *  real verified algorithm). */
   algorithm?: string;
   keySource?: string;
   reason?: string;
-  /** RFC-0019 §4.2: trusted conditions met, escalation withheld. */
-  capped?: string;
+  /** RFC-0019 §4.2 ("origin_evidence_derived") and/or RFC-0033 §7.1
+   *  ("signature_not_quantum_safe"): trusted conditions met, escalation
+   *  withheld for one or more named reasons. The two caps are independent
+   *  (one is per-origin evidence, the other is a global policy setting)
+   *  and can both apply to the same render, so this is a list rather than
+   *  a single value — never let a later cap silently overwrite an earlier
+   *  one here. */
+  capped?: string[];
+  /** Every other candidate the envelope carried (RFC-0032 §8, RFC-0033 §9),
+   *  in envelope order. Absent/empty when there was only one candidate. */
+  additional?: AdditionalSignatureInfo[];
 }
 
 function sha256(buf: Buffer): string {
@@ -309,6 +352,51 @@ function originIsPinned(allowlist: Allowlist, origin: string): boolean {
   );
 }
 
+/**
+ * RFC-0033 §6.2: "An allowlist entry whose `algorithm` is a quantum-safe
+ * registry row and which has a `scope` makes every origin that scope
+ * covers quantum-safe pinned." Mirrors `originIsPinned` exactly, filtered
+ * to entries whose algorithm is quantum-safe (an entry without `algorithm`
+ * is an `EdDSA` entry — never quantum-safe, RFC-0032 §5.3) — and, unlike
+ * `originIsPinned`, also names the pinning entry's `key_id`: §6.4 requires
+ * the failure reason to name it ("Without that an operator cannot tell
+ * this failure from a broken signature").
+ */
+function originIsQuantumSafePinned(
+  allowlist: Allowlist,
+  origin: string
+): { pinned: boolean; keyId?: string } {
+  if (origin === "unknown") return { pinned: false }; // unknown origin never matches a scope
+  const entry = (allowlist.keys ?? []).find(
+    (k) =>
+      (k.scope?.domains ?? []).some((d) => scopeCovers(d, origin)) &&
+      isQuantumSafeAlgorithm(k.algorithm ?? "EdDSA")
+  );
+  return entry ? { pinned: true, keyId: entry.key_id } : { pinned: false };
+}
+
+/**
+ * RFC-0033 §7.1: `policy.require_quantum_safe` in the allowlist file.
+ * Absent means `false` (the RFC's documented default). Present and not a
+ * boolean is a configuration error the verifier "MUST refuse (tier
+ * `failed`) and MUST NOT guess" — never coerced, never defaulted.
+ */
+function readRequireQuantumSafePolicy(
+  allowlist: Allowlist
+): { ok: true; value: boolean } | { ok: false; reason: string } {
+  const v = allowlist.policy?.require_quantum_safe;
+  if (v === undefined) return { ok: true, value: false };
+  if (typeof v !== "boolean") {
+    return {
+      ok: false,
+      reason:
+        `trusted-keys.yaml policy.require_quantum_safe must be a boolean, ` +
+        `got ${JSON.stringify(v)} (RFC-0033 §7.1)`,
+    };
+  }
+  return { ok: true, value: v };
+}
+
 // --- Signature verification (RFC-0032: strict envelope + algorithm registry) ---
 
 /** True when an allowlist entry's scope covers `origin` (§9); no scope covers everything. */
@@ -317,8 +405,52 @@ function entryInScope(entry: AllowlistKey, origin: string): boolean {
   return !domains || domains.some((d) => scopeCovers(d, origin));
 }
 
-// §4 + §4.1 tier computation, with the RFC-0019 §4.2 escalation rule and the
-// RFC-0032 §5.1/§5.3/§5.4 envelope/registry/allowlist-binding procedure.
+/**
+ * RFC-0032 §8 / RFC-0033 §9: every candidate other than the one that
+ * determines the tier, surfaced rather than silently dropped — a verified
+ * candidate with no standing (`unknown-key`), a verified candidate with
+ * standing that simply isn't the determining one (`valid`), or a candidate
+ * this runtime does not implement (`unsupported`, RFC-0032 §6.3/C25).
+ * Ordered by true envelope position (`VerifiedCandidateInfo`/
+ * `UnsupportedCandidateInfo`'s `position` field), not by concatenating the
+ * two input arrays, since a mix of supported and unsupported additional
+ * entries would otherwise come out of envelope order.
+ */
+function buildAdditionalSignatureInfo(
+  candidates: readonly VerifiedCandidateInfo[],
+  unsupported: readonly UnsupportedCandidateInfo[],
+  determining: VerifiedCandidateInfo,
+  hasStanding: (c: VerifiedCandidateInfo) => boolean
+): AdditionalSignatureInfo[] {
+  const quantumSafeField = (algorithm: string): { quantum_safe: boolean } | Record<string, never> =>
+    isRegisteredAlgorithm(algorithm) ? { quantum_safe: isQuantumSafeAlgorithm(algorithm) } : {};
+  const entries: Array<AdditionalSignatureInfo & { position: number }> = [];
+  for (const c of candidates) {
+    if (c === determining) continue;
+    entries.push({
+      key_id: c.key_id,
+      algorithm: c.algorithm,
+      ...quantumSafeField(c.algorithm),
+      status: hasStanding(c) ? "valid" : "unknown-key",
+      position: c.position,
+    });
+  }
+  for (const u of unsupported) {
+    entries.push({
+      key_id: u.key_id,
+      algorithm: u.algorithm,
+      ...quantumSafeField(u.algorithm),
+      status: "unsupported",
+      position: u.position,
+    });
+  }
+  entries.sort((a, b) => a.position - b.position);
+  return entries.map(({ position, ...rest }) => rest);
+}
+
+// §4 + §4.1 tier computation, with the RFC-0019 §4.2 escalation rule, the
+// RFC-0032 §5.1/§5.3/§5.4 envelope/registry/allowlist-binding procedure, and
+// RFC-0033 §6/§7's quantum-safe pin and policy cap.
 function computeTier(
   manifestBytes: Buffer,
   sigPath: string,
@@ -328,23 +460,47 @@ function computeTier(
   allowDerivedOrigin: boolean
 ): TierDecision {
   const pinned = originIsPinned(allowlist, origin);
+  const qsPin = originIsQuantumSafePinned(allowlist, origin);
+  const quantumSafePinned = qsPin.pinned;
+
+  // RFC-0033 §7.1: a non-boolean `require_quantum_safe` is a configuration
+  // error — "The verifier MUST refuse (tier `failed`) and MUST NOT guess" —
+  // checked before anything else, for every origin, signed or not.
+  const policy = readRequireQuantumSafePolicy(allowlist);
+  if (!policy.ok) {
+    return { tier: "failed", pinned, quantumSafePinned, status: "invalid", reason: policy.reason };
+  }
+  const requireQuantumSafe = policy.value;
+
   if (!existsSync(sigPath)) {
+    // RFC-0033 §6.4: "No .sig" is a row of its own, and `failed` for a
+    // quantum-safe-pinned origin, same as RFC-0032 §5.1's "the check for an
+    // absent .sig file ... already yields failed for a pinned origin" —
+    // the pin names the key that created it (§6.4's requirement to name it).
+    if (quantumSafePinned) {
+      return {
+        tier: "failed", pinned, quantumSafePinned, status: "absent",
+        reason:
+          `unsigned manifest from a quantum-safe-pinned origin; a quantum-safe signature is ` +
+          `required (pin created by allowlist key_id '${qsPin.keyId}') (RFC-0033 §6.2/§6.4)`,
+      };
+    }
     if (pinned) {
       return {
-        tier: "failed", pinned, status: "absent",
+        tier: "failed", pinned, quantumSafePinned, status: "absent",
         reason: "unsigned manifest from pinned origin (§4.1)",
       };
     }
-    return { tier: "unsigned", pinned, status: "absent" };
+    return { tier: "unsigned", pinned, quantumSafePinned, status: "absent" };
   }
 
   const sigRaw = readFileSync(sigPath);
   const verification = verifyEnvelope(manifestBytes, sigRaw);
   if (verification.outcome === "malformed" || verification.outcome === "failed") {
-    return { tier: "failed", pinned, status: "invalid", reason: verification.reason };
+    return { tier: "failed", pinned, quantumSafePinned, status: "invalid", reason: verification.reason };
   }
 
-  const { candidates } = verification;
+  const { candidates, unsupported } = verification;
   const entryFor = (c: VerifiedCandidateInfo): AllowlistKey | undefined =>
     (allowlist.keys ?? []).find((k) => allowlistKeyMatch(k, c));
   // §5.3: standing requires key_id + algorithm + public_key together AND
@@ -353,10 +509,32 @@ function computeTier(
     const entry = entryFor(c);
     return !!entry && entryInScope(entry, origin);
   };
-  // §5.4: the first candidate (top first) with standing; the top-level
-  // candidate if none has standing.
-  const determining = determineCandidate(candidates, hasStanding);
+  const isQuantumSafe = (c: VerifiedCandidateInfo): boolean => isQuantumSafeAlgorithm(c.algorithm);
+  // RFC-0033 §5.4: the first candidate (top first) with standing that is
+  // ALSO quantum-safe; else RFC-0032 §5.4's original rule (first with
+  // standing, else the top-level candidate) — one function, so the pinned
+  // and unpinned cases below can never disagree on which candidate is
+  // "the" quantum-safe one.
+  const determining = determineCandidate(candidates, hasStanding, isQuantumSafe);
   const determiningEntry = entryFor(determining);
+  const additional = buildAdditionalSignatureInfo(candidates, unsupported, determining, hasStanding);
+
+  if (quantumSafePinned && !(isQuantumSafe(determining) && hasStanding(determining))) {
+    // RFC-0033 §6.2/§6.3: a quantum-safe-pinned origin requires a verified
+    // quantum-safe signature with allowlist standing; §6.4's table is
+    // explicit that an EdDSA-only signature — however well-attested — is
+    // `failed` here, never demoted to `known` and never a fallback to an
+    // allowlisted EdDSA key. `determineCandidate` above already preferred
+    // any quantum-safe-and-standing candidate there was, so failing to
+    // satisfy both here means there is none, in the whole envelope.
+    return {
+      tier: "failed", pinned, quantumSafePinned, status: "unknown-key",
+      reason:
+        `quantum-safe signature required: origin is quantum-safe pinned by allowlist key_id ` +
+        `'${qsPin.keyId}' (RFC-0033 §6.2), and no verified quantum-safe candidate has allowlist ` +
+        `standing`,
+    };
+  }
 
   if (!hasStanding(determining)) {
     // Valid signature(s), but the determining candidate has no allowlist
@@ -369,29 +547,51 @@ function computeTier(
       const reason = determiningEntry
         ? "signing key out of scope for pinned origin (§4.1)"
         : "valid signature from non-allowlisted key on pinned origin (§4.1)";
-      return { tier: "failed", pinned, status: "unknown-key", reason };
+      return { tier: "failed", pinned, quantumSafePinned, status: "unknown-key", reason };
     }
     return {
-      tier: "known", pinned, status: "unknown-key",
+      tier: "known", pinned, quantumSafePinned, status: "unknown-key",
       keyId: determining.key_id, algorithm: determining.algorithm,
+      ...(additional.length ? { additional } : {}),
     };
   }
+
   // RFC-0019 §4.2 (C13): all trusted conditions hold, but an in-scope
   // origin read from the checkout's own bytes is not evidence the
   // manifest is actually *at* that origin (T9 relocation). Pinning above
   // accepted any evidence class — strictness may rest on weak evidence;
   // escalation may not.
+  let result: TierDecision;
   if (evidence !== "asserted" && evidence !== "fetched" && !allowDerivedOrigin) {
-    return {
-      tier: "known", pinned, status: "valid",
+    result = {
+      tier: "known", pinned, quantumSafePinned, status: "valid",
       keyId: determining.key_id, algorithm: determining.algorithm,
-      keySource: "allowlist", capped: "origin_evidence_derived",
+      keySource: "allowlist", capped: ["origin_evidence_derived"],
+      ...(additional.length ? { additional } : {}),
+    };
+  } else {
+    result = {
+      tier: "trusted", pinned, quantumSafePinned, status: "valid",
+      keyId: determining.key_id, algorithm: determining.algorithm, keySource: "allowlist",
+      ...(additional.length ? { additional } : {}),
     };
   }
-  return {
-    tier: "trusted", pinned, status: "valid",
-    keyId: determining.key_id, algorithm: determining.algorithm, keySource: "allowlist",
-  };
+  // RFC-0033 §7.1/§6.3's last line: `policy.require_quantum_safe` caps
+  // EVERY origin (pinned or not) at `known` when the determining candidate
+  // is not quantum-safe — independent of, and evaluated after, the
+  // origin-evidence cap above (a quantum-safe-pinned origin's determining
+  // candidate is always quantum-safe by this point, so this never fires
+  // for one — the pin and the policy cap cannot disagree with each other).
+  if (requireQuantumSafe && !isQuantumSafe(determining)) {
+    // Append, never overwrite: the RFC-0019 §4.2 origin-evidence cap above
+    // and this RFC-0033 §7.1 policy cap are independent and can both apply
+    // to the same render (derived origin evidence AND a non-quantum-safe
+    // determining signature). Clobbering `capped` here would silently
+    // discard the origin-evidence cap reason, which renderWarnings below
+    // would then never report.
+    result = { ...result, tier: "known", capped: [...(result.capped ?? []), "signature_not_quantum_safe"] };
+  }
+  return result;
 }
 
 // --- Render (sanitization §6, output contract §5) ---
@@ -444,10 +644,22 @@ export function renderManifest(options: RenderOptions): RenderResult {
   let tier = trust.tier;
 
   const warnings: string[] = [];
-  if (trust.capped) {
+  // Independent checks, not if/else-if: both caps can apply to the same
+  // render (derived origin evidence AND a non-quantum-safe determining
+  // signature under policy.require_quantum_safe), and an operator needs
+  // both warnings to understand why trusted was withheld — an EdDSA-only
+  // signature from derived evidence under the policy is not the same
+  // situation as either cap alone.
+  if (trust.capped?.includes("origin_evidence_derived")) {
     warnings.push(
       "trusted tier withheld: origin evidence is derived from the checkout's own git config (RFC-0019 C13). " +
         "Pass --origin from the component that cloned the repository, or --allow-derived-origin to accept the relocation risk."
+    );
+  }
+  if (trust.capped?.includes("signature_not_quantum_safe")) {
+    warnings.push(
+      "trusted tier withheld: policy.require_quantum_safe is set in the allowlist and the signature " +
+        "that determines the tier is not quantum-safe (RFC-0033 §7.1)."
     );
   }
   if (options.corroboration && options.corroboration.result !== "matched") {
@@ -894,7 +1106,13 @@ export function renderManifest(options: RenderOptions): RenderResult {
       origin,
       origin_evidence: evidence, // RFC-0019 §4.1, auditable like origin/pinned (R5)
       pinned: trust.pinned,
-      ...(trust.capped ? { reason: trust.capped } : {}),
+      // RFC-0033 §6.2/§9: always present, unlike the optional fields below —
+      // "A consumer that expects a pin and sees the field missing is
+      // reading the output of a renderer that predates this RFC."
+      quantum_safe_pinned: trust.quantumSafePinned,
+      // Joined, not just the first: when both caps apply (see computeTier),
+      // `reason` must name both rather than silently dropping one of them.
+      ...(trust.capped?.length ? { reason: trust.capped.join(",") } : {}),
       ...(options.corroboration
         ? { corroboration: { url: options.corroboration.url, result: options.corroboration.result } }
         : {}),
@@ -905,10 +1123,18 @@ export function renderManifest(options: RenderOptions): RenderResult {
         // when status is "absent" (no signature at all) — never a hardcoded
         // literal, which previously claimed "EdDSA" even for an unsigned
         // manifest.
-        ...(trust.algorithm ? { algorithm: trust.algorithm } : {}),
+        ...(trust.algorithm
+          ? { algorithm: trust.algorithm, quantum_safe: isQuantumSafeAlgorithm(trust.algorithm) }
+          : {}),
         ...(trust.keyId ? { key_id: trust.keyId } : {}),
         ...(trust.keySource ? { key_source: trust.keySource } : {}),
         status: trust.status,
+        // RFC-0032 §6.3/§8, C25 — and the gap RFC-0033 §9 names and this PR
+        // closes: every other candidate the envelope carried, never
+        // silently dropped. Present only when the envelope actually had
+        // more than one candidate (RFC-0032 §8: "present only when the
+        // envelope has other candidates").
+        ...(trust.additional && trust.additional.length ? { additional: trust.additional } : {}),
       },
       ...(provenance && Object.keys(provenance).length ? { provenance } : {}),
       ...(agentRequirements && Object.keys(agentRequirements).length ? { agent_requirements: agentRequirements } : {}),

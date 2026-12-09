@@ -1,5 +1,5 @@
 {
-  "$id": "kcp-render-schema-0.2",
+  "$id": "kcp-render-schema-0.3",
   "description": "RFC-0018 §6.1 render-schema whitelist. Declares exactly which fields the KCP renderer passes through to agents. This file is the single authoritative source for the whitelist arrays in cli/src/render.ts — update this file to change what the renderer emits. The `free_text` annotation is render-specific and marks fields subject to the §6.2 imperative-mood lint; it has no equivalent in knowledge-schema.json.",
   "top_scalars": ["project", "version", "updated", "language", "license"],
   "unit": {

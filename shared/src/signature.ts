@@ -996,11 +996,22 @@ export interface VerifiedCandidateInfo {
    *  `additional_signatures`. Candidates are always in envelope order, top
    *  level first (RFC-0032 §5.4). */
   isTop: boolean;
+  /** 0 for the top level, 1-4 for `additional_signatures[position - 1]`
+   *  (RFC-0032 §5.1's envelope order). `candidates` and `unsupported` below
+   *  are each internally ordered but are two separate arrays, so a caller
+   *  that needs the TRUE envelope order across both (RFC-0032/0033 §9's
+   *  `additional` render-output block, which must list every other
+   *  candidate "as its own entry" without implying an order neither RFC
+   *  specifies but that still must be deterministic, C1) sorts on this
+   *  field rather than concatenating the two arrays as given. */
+  position: number;
 }
 
 export interface UnsupportedCandidateInfo {
   key_id: string;
   algorithm: string;
+  /** See `VerifiedCandidateInfo.position`. */
+  position: number;
 }
 
 export type VerifyEnvelopeResult =
@@ -1056,7 +1067,7 @@ export function verifyEnvelope(manifestBytes: Buffer, sigRaw: Buffer): VerifyEnv
           reason: `unsupported signature algorithm '${c.algorithm}'; not implemented by this runtime's REGISTRY (RFC-0032 §4, RFC-0033 §3.5)`,
         };
       }
-      unsupported.push({ key_id: c.key_id, algorithm: c.algorithm });
+      unsupported.push({ key_id: c.key_id, algorithm: c.algorithm, position: idx });
       continue;
     }
     if (result === "failed") {
@@ -1067,7 +1078,7 @@ export function verifyEnvelope(manifestBytes: Buffer, sigRaw: Buffer): VerifyEnv
           : `signature verification failed for additional candidate '${c.key_id}'`,
       };
     }
-    candidates.push({ key_id: c.key_id, algorithm: c.algorithm, public_key: c.public_key, isTop });
+    candidates.push({ key_id: c.key_id, algorithm: c.algorithm, public_key: c.public_key, isTop, position: idx });
   }
 
   return { outcome: "verified", candidates, unsupported };
@@ -1086,6 +1097,21 @@ export interface AllowlistEntryLike {
 /** True if `name` is a row of REGISTRY. */
 export function isRegisteredAlgorithm(name: string): boolean {
   return REGISTRY.some((r) => r.name === name);
+}
+
+/**
+ * True if `name` is a registered row whose `quantum_safe` field is `true`
+ * (RFC-0033 §3.1, §6.1). False for an unregistered name — this is a
+ * question about the row's own declared property, never a question about
+ * whether this runtime can actually verify it (`isAlgorithmImplemented`
+ * answers that one); the two are independent (RFC-0033 §6.2: "It is
+ * created by the entry's place in the registry, not by what the runtime
+ * can verify. A runtime that cannot verify the algorithm still sees the
+ * pin, and fails.").
+ */
+export function isQuantumSafeAlgorithm(name: string): boolean {
+  const row = REGISTRY.find((r) => r.name === name);
+  return row !== undefined && row.quantum_safe;
 }
 
 /**
@@ -1111,15 +1137,42 @@ export function allowlistKeyMatch(
 }
 
 /**
- * RFC-0032 §5.4: "the candidate that determines the tier" is the first
- * candidate, in envelope order with the top level first, that has standing;
- * if none has, it is the top-level candidate. `candidatesTopFirst` must be
- * non-empty (true whenever `verifyEnvelope` returned `outcome: "verified"`).
+ * RFC-0032 §5.4, as revised by RFC-0033 §5.4: "the candidate that
+ * determines the tier is the first verified candidate, in envelope order
+ * with the top level first, that has allowlist standing and whose
+ * algorithm is quantum-safe. If there is none, RFC-0032 §5.4 applies
+ * unchanged" — first candidate (top first) with standing; if none has
+ * standing, the top-level candidate.
+ *
+ * `isQuantumSafe` is optional so the one pre-RFC-0033 call site this module
+ * still has no reason to change — the RFC-0022 `expected_signer` pin
+ * (RFC-0032 §5.4's own words, which RFC-0033 §16 leaves unamended) — keeps
+ * its exact two-argument behaviour, byte-for-byte, with no call-site change
+ * required. A caller that passes it gets RFC-0033's quantum-safe-first
+ * preference instead: `cli/src/render.ts`'s `computeTier` (which is also
+ * where the pin itself, RFC-0033 §6, is evaluated — RFC-0032 §5.1 confines
+ * scope pinning to the renderer) and `bridge/typescript/src/integrity.ts`'s
+ * `verifyManifestSignature` (which has no scope pin to evaluate, but must
+ * still rank candidates the same way, so a dual-signed manifest is reported
+ * as determined by its hybrid signature there too — RFC-0033 §9, and to
+ * agree with the Python/Java bridges' equivalent, independently-implemented
+ * ranking). RFC-0033 §5.4 revises the SAME determining-candidate rule §5.4
+ * already named, so one function implements both the pinned and unpinned
+ * cases without a second, parallel "which candidate wins" rule.
+ *
+ * `candidatesTopFirst` must be non-empty (true whenever `verifyEnvelope`
+ * returned `outcome: "verified"`).
  */
 export function determineCandidate<T>(
   candidatesTopFirst: readonly T[],
-  hasStanding: (c: T) => boolean
+  hasStanding: (c: T) => boolean,
+  isQuantumSafe?: (c: T) => boolean
 ): T {
+  if (isQuantumSafe) {
+    for (const c of candidatesTopFirst) {
+      if (hasStanding(c) && isQuantumSafe(c)) return c;
+    }
+  }
   for (const c of candidatesTopFirst) {
     if (hasStanding(c)) return c;
   }
