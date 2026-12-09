@@ -20,7 +20,13 @@ import {
   type RenderOptions,
 } from "./render.js";
 import { lintFreeText, LINT_RULES_VERSION } from "./lint.js";
-import { REGISTRY, parseEnvelope, verifyCandidate, type RegistryRow } from "./signature.js";
+import {
+  REGISTRY,
+  parseEnvelope,
+  verifyCandidate,
+  isAlgorithmImplemented,
+  type RegistryRow,
+} from "./signature.js";
 
 const CONFORMANCE_DIR = join(import.meta.dirname, "../../conformance");
 
@@ -1546,5 +1552,83 @@ describe("shared/src/signature.ts — RFC-0032 registry and envelope primitives 
     expect(verifyCandidate(REGISTRY, candidate, message)).toBe("unsupported");
     const mutatedRow: RegistryRow = { ...testRow, signature_len: 63 };
     expect(verifyCandidate([mutatedRow], candidate, message)).toBe("failed");
+  });
+});
+
+describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction rfc10073-mldsa-ed25519, PR B5, CLI side)", () => {
+  const vectorFile = JSON.parse(
+    readFileSync(join(CONFORMANCE_DIR, "vectors/signature/ml-dsa-65-ed25519.json"), "utf8")
+  ) as {
+    proposed_registry_row: RegistryRow;
+    vectors: Array<{
+      name: string;
+      algorithm: string;
+      context_b64: string;
+      message_b64: string;
+      public_key: string;
+      signature: string;
+      expect: "valid" | "invalid";
+    }>;
+  };
+
+  it("REGISTRY has the ML-DSA-65-Ed25519 row, byte-identical to the vector file's proposed_registry_row", () => {
+    const row = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519");
+    expect(row, "REGISTRY must carry the row once B5 wires in the construction").toBeDefined();
+    expect(row).toEqual(vectorFile.proposed_registry_row);
+  });
+
+  it("isAlgorithmImplemented('ML-DSA-65-Ed25519') reflects the real load-time self-test, not a version check (RFC-0033 §4.5)", () => {
+    const implemented = isAlgorithmImplemented("ML-DSA-65-Ed25519");
+    const m = process.version.match(/^v(\d+)\.(\d+)/);
+    if (m) {
+      const nodeAtLeast24_8 = Number(m[1]) > 24 || (Number(m[1]) === 24 && Number(m[2]) >= 8);
+      expect(implemented, `process.version=${process.version}`).toBe(nodeAtLeast24_8);
+    }
+  });
+
+  it("replays all 26 vectors of conformance/vectors/signature/ml-dsa-65-ed25519.json (RFC-0033 §4.4, §13 C26)", () => {
+    expect(vectorFile.vectors.length).toBe(26);
+    const defaultRow = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519")!;
+    const defaultContext = (defaultRow.params as { context: string }).context;
+
+    for (const v of vectorFile.vectors) {
+      const message = Buffer.from(v.message_b64, "base64");
+      const candidate = {
+        key_id: v.name,
+        algorithm: v.algorithm,
+        public_key: v.public_key,
+        signature: v.signature,
+      };
+      // context_b64 is a TEST INPUT ONLY (vector file's own $schema_note);
+      // see the equivalent bridge/typescript test for the full rationale.
+      const context = Buffer.from(v.context_b64, "base64").toString("latin1");
+      const table =
+        context === defaultContext
+          ? REGISTRY
+          : [{ ...defaultRow, params: { ...defaultRow.params, context } }];
+
+      const result = verifyCandidate(table, candidate, message);
+      expect(result === "verified", `vector '${v.name}': expected ${v.expect}, got '${result}'`).toBe(
+        v.expect === "valid"
+      );
+    }
+  });
+
+  it("AND semantics (RFC-0033 §4.2, §4.4): a damaged ML-DSA half fails even with a valid Ed25519 half, and vice versa", () => {
+    const byName = new Map(vectorFile.vectors.map((v) => [v.name, v]));
+    const kcpValid = byName.get("kcp-valid")!;
+    const mldsaHalfFlipped = byName.get("kcp-mldsa-half-flipped")!;
+    const edHalfFlipped = byName.get("kcp-ed25519-half-flipped")!;
+    const message = Buffer.from(kcpValid.message_b64, "base64");
+    const verify = (v: (typeof kcpValid)) =>
+      verifyCandidate(
+        REGISTRY,
+        { key_id: "x", algorithm: v.algorithm, public_key: v.public_key, signature: v.signature },
+        message
+      );
+
+    expect(verify(kcpValid)).toBe("verified");
+    expect(verify(mldsaHalfFlipped)).toBe("failed");
+    expect(verify(edHalfFlipped)).toBe("failed");
   });
 });

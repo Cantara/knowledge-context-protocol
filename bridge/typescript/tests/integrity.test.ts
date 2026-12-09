@@ -15,6 +15,7 @@ import {
   verifyCandidate,
   verifyEnvelope,
   allowlistKeyMatch,
+  isAlgorithmImplemented,
   type RegistryRow,
 } from "../src/signature.js";
 
@@ -433,5 +434,153 @@ describe("shared/src/signature.ts — RFC-0032 registry and envelope primitives"
     expect(allowlistKeyMatch({ key_id: "k1", algorithm: "RS256", public_key: "AAAA" }, candidate)).toBe(false);
     expect(allowlistKeyMatch({ key_id: "k1", public_key: "BBBB" }, candidate)).toBe(false);
     expect(allowlistKeyMatch({ public_key: "AAAA" }, candidate)).toBe(false); // no key_id
+  });
+});
+
+describe("shared/src/signature.ts — RFC-0033 ML-DSA-65-Ed25519 (construction rfc10073-mldsa-ed25519, PR B5)", () => {
+  const vectorFile = JSON.parse(
+    readFileSync(join(CONFORMANCE_DIR, "vectors/signature/ml-dsa-65-ed25519.json"), "utf8")
+  ) as {
+    proposed_registry_row: RegistryRow;
+    vectors: Array<{
+      name: string;
+      algorithm: string;
+      construction: string;
+      context_b64: string;
+      message_b64: string;
+      public_key: string;
+      signature: string;
+      expect: "valid" | "invalid";
+    }>;
+  };
+
+  it("REGISTRY has the ML-DSA-65-Ed25519 row, byte-identical to the vector file's proposed_registry_row", () => {
+    const row = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519");
+    expect(row, "REGISTRY must carry the row once B5 wires in the construction").toBeDefined();
+    expect(row).toEqual(vectorFile.proposed_registry_row);
+  });
+
+  it("isAlgorithmImplemented('ML-DSA-65-Ed25519') is true on this runtime, via the real load-time self-test (RFC-0033 §4.5)", () => {
+    // This suite runs on whatever Node this process is — RFC-0033 §4.5's
+    // self-test, not a version string, is what must decide the answer.
+    // Node >= 24.8 is required for node:crypto's ML-DSA context handling
+    // (§4.5, §12.1); on such a runtime the self-test passes and this must
+    // be true. The memoized second call must agree with the first.
+    const implemented = isAlgorithmImplemented("ML-DSA-65-Ed25519");
+    if (process.version.match(/^v(\d+)\.(\d+)/)) {
+      const [, maj, min] = process.version.match(/^v(\d+)\.(\d+)/)!;
+      const nodeAtLeast24_8 = Number(maj) > 24 || (Number(maj) === 24 && Number(min) >= 8);
+      expect(implemented, `process.version=${process.version}`).toBe(nodeAtLeast24_8);
+    }
+    expect(isAlgorithmImplemented("ML-DSA-65-Ed25519")).toBe(implemented);
+  });
+
+  it("replays all 26 vectors of conformance/vectors/signature/ml-dsa-65-ed25519.json (RFC-0033 §4.4, §13 C26)", () => {
+    expect(vectorFile.vectors.length).toBe(26);
+    const defaultRow = REGISTRY.find((r) => r.name === "ML-DSA-65-Ed25519")!;
+    const defaultContext = (defaultRow.params as { context: string }).context;
+
+    for (const v of vectorFile.vectors) {
+      const message = Buffer.from(v.message_b64, "base64");
+      const candidate = {
+        key_id: v.name,
+        algorithm: v.algorithm,
+        public_key: v.public_key,
+        signature: v.signature,
+      };
+
+      // The vector file's own $schema_note: `context_b64` is a TEST INPUT
+      // ONLY — "a production verifier always uses the registry row's
+      // context ... and has no way to be told another one." Most vectors
+      // use KCP's real context and replay through REGISTRY unmodified
+      // (exactly like the eddsa.json replay above); the vectors that exist
+      // to cross-check RFC 10073's own published vectors, or a KCP
+      // signature verified under the *wrong* context, specify a different
+      // one — for those we swap in a test-only row with that context
+      // (same table-substitution pattern as 'dispatch-synthetic-row.json'
+      // above), rather than giving the production construction a context
+      // parameter it would never have outside a test.
+      const context = Buffer.from(v.context_b64, "base64").toString("latin1");
+      const table =
+        context === defaultContext
+          ? REGISTRY
+          : [{ ...defaultRow, params: { ...defaultRow.params, context } }];
+
+      const result = verifyCandidate(table, candidate, message);
+      expect(result === "verified", `vector '${v.name}': expected ${v.expect}, got '${result}'`).toBe(
+        v.expect === "valid"
+      );
+    }
+  });
+
+  it("AND semantics (RFC-0033 §4.2, §4.4): a damaged ML-DSA half fails even with a valid Ed25519 half, and vice versa", () => {
+    const byName = new Map(vectorFile.vectors.map((v) => [v.name, v]));
+    const kcpValid = byName.get("kcp-valid")!;
+    const mldsaHalfFlipped = byName.get("kcp-mldsa-half-flipped")!;
+    const edHalfFlipped = byName.get("kcp-ed25519-half-flipped")!;
+    const message = Buffer.from(kcpValid.message_b64, "base64");
+
+    const verify = (v: (typeof kcpValid)) =>
+      verifyCandidate(
+        REGISTRY,
+        { key_id: "x", algorithm: v.algorithm, public_key: v.public_key, signature: v.signature },
+        message
+      );
+
+    // Control: the unmodified vector verifies — proves the two mutated
+    // vectors below fail *because* of the mutation, not for some other
+    // reason (wrong key, wrong message, ...).
+    expect(verify(kcpValid)).toBe("verified");
+    // ML-DSA half damaged, Ed25519 half still the one from the valid
+    // signature: an OR-semantics bug would accept this.
+    expect(verify(mldsaHalfFlipped)).toBe("failed");
+    // Ed25519 half damaged, ML-DSA half still the one from the valid
+    // signature: the other direction of the same bug.
+    expect(verify(edHalfFlipped)).toBe("failed");
+  });
+
+  it("a hybrid-only envelope verifies end to end through verifyEnvelope and gets allowlist standing", () => {
+    const v = vectorFile.vectors.find((vec) => vec.name === "kcp-valid")!;
+    const message = Buffer.from(v.message_b64, "base64");
+    const sig = { key_id: "pq-1", algorithm: v.algorithm, public_key: v.public_key, signature: v.signature };
+
+    const result = verifyEnvelope(message, Buffer.from(JSON.stringify(sig)));
+    expect(result.outcome).toBe("verified");
+    if (result.outcome !== "verified") return;
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({ key_id: "pq-1", algorithm: "ML-DSA-65-Ed25519", isTop: true });
+    expect(result.unsupported).toEqual([]);
+    expect(
+      allowlistKeyMatch(
+        { key_id: "pq-1", algorithm: "ML-DSA-65-Ed25519", public_key: v.public_key },
+        result.candidates[0]
+      )
+    ).toBe(true);
+  });
+
+  it("a damaged additional (non-top-level) ML-DSA-65-Ed25519 candidate is 'failed', never silently dropped (RFC-0032 §6.3)", () => {
+    const kcpValid = vectorFile.vectors.find((v) => v.name === "kcp-valid")!;
+    const mldsaHalfFlipped = vectorFile.vectors.find((v) => v.name === "kcp-mldsa-half-flipped")!;
+    const message = Buffer.from(kcpValid.message_b64, "base64");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const topSig = {
+      key_id: "top",
+      algorithm: "EdDSA",
+      public_key: publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+      signature: cryptoSign(null, message, privateKey).toString("base64"),
+    };
+    const envelope = {
+      ...topSig,
+      additional_signatures: [
+        {
+          key_id: "pq-1",
+          algorithm: mldsaHalfFlipped.algorithm,
+          public_key: mldsaHalfFlipped.public_key,
+          signature: mldsaHalfFlipped.signature,
+        },
+      ],
+    };
+    const result = verifyEnvelope(message, Buffer.from(JSON.stringify(envelope)));
+    expect(result.outcome).toBe("failed");
   });
 });
