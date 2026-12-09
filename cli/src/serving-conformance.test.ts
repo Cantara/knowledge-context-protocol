@@ -32,6 +32,7 @@ import { describe, expect, it } from "vitest";
 import yaml from "js-yaml";
 
 import { renderManifest } from "./render.js";
+import { isAlgorithmImplemented } from "./signature.js";
 
 interface ExpectedServing {
   server_startup: "ok" | "refused";
@@ -41,6 +42,19 @@ interface ExpectedServing {
    *  not `trust.tier` (which is capped by RFC-0019 origin evidence at
    *  origin="unknown" and so can never read "trusted" here). */
   signature_tier?: "trusted" | "known" | "unsigned";
+  /** RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2). See the
+   *  TypeScript bridge's serving-conformance.test.ts for the full doc
+   *  comment — same meaning here. */
+  requires?: string[];
+  if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+}
+
+function hasRequiredCapabilities(requires: string[] | undefined): boolean {
+  if (!requires) return true;
+  return requires.every((cap) => {
+    const [kind, name] = cap.split(":", 2);
+    return kind === "signature" && isAlgorithmImplemented(name);
+  });
 }
 
 const STATUS_TO_TIER: Record<string, "trusted" | "known" | "unsigned" | "invalid"> = {
@@ -69,7 +83,11 @@ describe("kcp render — serving conformance (shared fixtures)", () => {
     (_name, dir) => {
       const manifestPath = join(dir, "knowledge.yaml");
       const keysPath = join(dir, "trusted-keys.yaml");
-      const expected: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+      const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+      const expected: ExpectedServing =
+        hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+          ? raw
+          : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
 
       const result = renderManifest({
         manifestPath,

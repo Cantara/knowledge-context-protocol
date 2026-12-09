@@ -62,6 +62,33 @@ final class KcpSignatureRegistry {
         return null;
     }
 
+    /**
+     * Capability detection (RFC-0033 S4.5). "Implemented in the current runtime" MUST come
+     * from a known-answer self-test, never from a version check or from whether a key merely
+     * imports (S4.5's two Node builds that import an ML-DSA key fine and still get
+     * verification wrong, in opposite directions). A construction registers its self-test
+     * here as a zero-arg supplier returning true only if every one of its known-answer
+     * vectors comes out the way S4.5 requires. A construction with no entry (every one
+     * today) needs nothing beyond "{@code verifyCandidate}'s {@code switch} has a case for
+     * it" -- true for {@code ed25519-pure} on every supported JDK, so EdDSA needs no
+     * self-test to stay mandatory-to-implement (RFC-0032 S4.5).
+     *
+     * <p>Deliberately generic, not a per-algorithm hardcoded skip list: the PR that wires
+     * {@code rfc10073-mldsa-ed25519} into {@link #verifyCandidate} and registers its
+     * self-test here (B3) makes {@link #isAlgorithmImplemented} start reporting it as
+     * implemented with no change to any fixture or caller -- the capability-gated serving
+     * fixtures added by this PR (B2) read exactly this method.
+     */
+    private static final List<String> IMPLEMENTED_CONSTRUCTIONS = List.of("ed25519-pure");
+
+    static boolean isAlgorithmImplemented(List<AlgorithmRow> table, String algorithm) {
+        AlgorithmRow row = lookup(table, algorithm);
+        if (row == null) {
+            return false;
+        }
+        return IMPLEMENTED_CONSTRUCTIONS.contains(row.construction());
+    }
+
     enum VerifyResult {
         /** The row was found, the key/signature encoding matched, and the signature verified. */
         VALID,

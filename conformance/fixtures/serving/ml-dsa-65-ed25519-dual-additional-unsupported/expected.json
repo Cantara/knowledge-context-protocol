@@ -1,0 +1,8 @@
+{
+  "server_startup": "ok",
+  "signature_tier": "trusted",
+  "reads": {
+    "hashed-doc": "served"
+  },
+  "_note": "RFC-0033 §5.2 dual form, with the REAL registered algorithm name (contrast with fixtures/serving/additional-signature-unsupported-algorithm-recorded/, which uses a made-up name). Top level is the exact, valid conformance-key-1 EdDSA signature and allowlist entry from fixtures/serving/clean-signed/ (standing, tier trusted on its own). The single additional_signatures entry is the real, valid ML-DSA-65-Ed25519 signature of vector 'kcp-valid' (conformance/vectors/signature/ml-dsa-65-ed25519.json) for key conformance-key-pq-1 -- but that key is deliberately NOT in this fixture's trusted-keys.yaml. Unlike ml-dsa-65-ed25519-hybrid-only/, this fixture's outcome does not depend on whether the runner implements the algorithm, so it carries no `requires`/`if_unsupported`: today, every runner records the entry as unsupported (RFC-0032 §5.1/§6.3) and tiers on the top level alone; once a later PR (B3-B5) wires per-language verification, the entry instead cryptographically verifies but still has no allowlist standing for conformance-key-pq-1, so RFC-0033 §5.4's new determining-candidate rule still falls through to the top-level EdDSA candidate -- same server_startup, same signature_tier, same reads, either way. This is the serving-level confirmation that registering a real quantum-safe algorithm name in the shared registry changes nothing observable about a dual envelope that doesn't allowlist the hybrid key, in a runner that doesn't implement it yet."
+}

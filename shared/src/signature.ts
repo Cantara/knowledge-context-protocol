@@ -56,7 +56,14 @@ export const REGISTRY: readonly RegistryRow[] = [
 
 type ConstructionFn = (publicKeyDer: Buffer, message: Buffer, signature: Buffer) => boolean;
 
-/** Closed set of verification procedures a registry row may name (RFC-0032 §4.4). */
+/** Closed set of verification procedures a registry row may name (RFC-0032 §4.4).
+ *  RFC-0033 registers a second row, `ML-DSA-65-Ed25519` / construction
+ *  `rfc10073-mldsa-ed25519` (see conformance/registry/signature-algorithms.json),
+ *  but this PR (Track B, PR B2) adds no entry for it here: per-language
+ *  verification is PRs B3-B5. Until then `isAlgorithmImplemented` below
+ *  correctly reports it as not implemented in this runtime, and every
+ *  envelope naming it is `unsupported`/`failed` exactly as RFC-0033 §3.5
+ *  requires for an optional algorithm no verifier yet has. */
 const CONSTRUCTIONS: Record<string, ConstructionFn> = {
   "ed25519-pure": (pk, message, sig) => {
     try {
@@ -72,6 +79,48 @@ const CONSTRUCTIONS: Record<string, ConstructionFn> = {
     }
   },
 };
+
+// --- Capability detection (RFC-0033 §4.5) -----------------------------------
+//
+// "Implemented in the current runtime" MUST be decided by a known-answer
+// self-test, never by a version check or by whether a key merely imports
+// (§4.5 gives two Node builds that import an ML-DSA key fine and still get
+// verification wrong in opposite ways). A construction registers its
+// self-test here, as a function that returns true only if every one of its
+// known-answer vectors comes out the way §4.5 requires. A construction with
+// no entry (every one today) has nothing further to check beyond "this
+// runtime has a CONSTRUCTIONS entry for it at all" — true for `ed25519-pure`
+// on every supported Node version, so `EdDSA` needs no self-test to stay
+// mandatory-to-implement (RFC-0032 §4.5).
+//
+// This is deliberately generic, not a per-algorithm hardcoded skip list: a
+// later PR (B3) that wires `rfc10073-mldsa-ed25519` into CONSTRUCTIONS and
+// registers its self-test here makes `isAlgorithmImplemented` start
+// reporting it as implemented without any fixture or caller needing to
+// change — the capability-gated serving fixtures this PR adds read exactly
+// this function.
+const CONSTRUCTION_SELF_TESTS: Record<string, () => boolean> = {};
+
+const capabilityCache = new Map<string, boolean>();
+
+/** True if `algorithm` is a registered name whose construction this runtime
+ *  can actually run, per the self-test of RFC-0033 §4.5. Memoized: the
+ *  self-test (when one exists) runs at most once per process. */
+export function isAlgorithmImplemented(algorithm: string): boolean {
+  const cached = capabilityCache.get(algorithm);
+  if (cached !== undefined) return cached;
+
+  const row = REGISTRY.find((r) => r.name === algorithm);
+  let result: boolean;
+  if (!row || !CONSTRUCTIONS[row.construction]) {
+    result = false;
+  } else {
+    const selfTest = CONSTRUCTION_SELF_TESTS[row.construction];
+    result = selfTest ? selfTest() : true;
+  }
+  capabilityCache.set(algorithm, result);
+  return result;
+}
 
 export type CandidateResult = "verified" | "failed" | "unsupported";
 
@@ -590,7 +639,7 @@ export function verifyEnvelope(manifestBytes: Buffer, sigRaw: Buffer): VerifyEnv
       if (isTop) {
         return {
           outcome: "failed",
-          reason: `unsupported signature algorithm '${c.algorithm}'; RFC-0032 §4 registers EdDSA only`,
+          reason: `unsupported signature algorithm '${c.algorithm}'; not implemented by this runtime's REGISTRY (RFC-0032 §4, RFC-0033 §3.5)`,
         };
       }
       unsupported.push({ key_id: c.key_id, algorithm: c.algorithm });

@@ -61,9 +61,44 @@ class ServingConformanceTest {
     // observable difference.
     private record Expected(String serverStartup, Map<String, String> reads, String signatureTier, String note) {}
 
+    /**
+     * RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2): {@code requires} is a
+     * list of {@code "signature:<algorithm-name>"} strings this runner must implement
+     * for the fixture's main expectation to apply; otherwise {@code if_unsupported}'s
+     * outcome applies instead, overriding only {@code server_startup}/{@code
+     * signature_tier} (never {@code reads} -- conformance/README.md). Capability comes
+     * from {@link KcpSignatureRegistry#isAlgorithmImplemented}'s known-answer self-test
+     * (RFC-0033 §4.5), never a version/import check or a hardcoded per-language skip
+     * list.
+     */
+    private static boolean hasRequiredCapabilities(JsonNode requiresNode) {
+        if (requiresNode == null || !requiresNode.isArray()) {
+            return true;
+        }
+        for (JsonNode cap : requiresNode) {
+            String s = cap.asText();
+            int idx = s.indexOf(':');
+            if (idx < 0 || !"signature".equals(s.substring(0, idx))) {
+                return false;
+            }
+            String name = s.substring(idx + 1);
+            if (!KcpSignatureRegistry.isAlgorithmImplemented(KcpSignatureRegistry.PRODUCTION_TABLE, name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static Expected readExpected(Path dir) throws IOException {
         JsonNode root = JSON.readTree(Files.readString(dir.resolve("expected.json")));
-        String startup = root.get("server_startup").asText();
+        JsonNode effective = root;
+        if (!hasRequiredCapabilities(root.get("requires"))) {
+            JsonNode ifUnsupported = root.get("if_unsupported");
+            if (ifUnsupported != null) {
+                effective = ifUnsupported;
+            }
+        }
+        String startup = effective.get("server_startup").asText();
         Map<String, String> reads = new java.util.LinkedHashMap<>();
         JsonNode readsNode = root.get("reads");
         if (readsNode != null) {
@@ -73,7 +108,12 @@ class ServingConformanceTest {
                 reads.put(e.getKey(), e.getValue().asText());
             }
         }
-        JsonNode tierNode = root.get("signature_tier");
+        // signature_tier comes from `effective` too, so if_unsupported's absence of
+        // the field (as opposed to the main expectation's presence of it) correctly
+        // means "not checked" rather than silently keeping the main expectation's
+        // value (conformance/README.md: if_unsupported may differ only in
+        // server_startup and signature_tier).
+        JsonNode tierNode = effective.get("signature_tier");
         JsonNode note = root.get("_note");
         return new Expected(startup, reads, tierNode == null ? null : tierNode.asText(), note == null ? null : note.asText());
     }

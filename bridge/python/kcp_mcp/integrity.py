@@ -24,7 +24,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -80,6 +80,48 @@ def _verify_ed25519_pure(public_key_der: bytes, message: bytes, signature: bytes
 _CONSTRUCTIONS = {
     "ed25519-pure": _verify_ed25519_pure,
 }
+
+# --------------------------------------------------------------------------
+# Capability detection (RFC-0033 §4.5).
+#
+# "Implemented in the current runtime" MUST come from a known-answer
+# self-test, never from a version check or from whether a key merely
+# imports (§4.5's two Node builds that import an ML-DSA key fine and still
+# get verification wrong, in opposite directions). A construction registers
+# its self-test here as a zero-arg callable returning True only if every one
+# of its known-answer vectors comes out the way §4.5 requires. A
+# construction with no entry (every one today) needs nothing beyond "this
+# runtime has a _CONSTRUCTIONS entry for it at all" -- true for
+# ed25519-pure wherever `cryptography`'s Ed25519 support exists, so EdDSA
+# needs no self-test to stay mandatory-to-implement (RFC-0032 §4.5).
+#
+# Deliberately generic, not a per-algorithm hardcoded skip list: the PR that
+# wires rfc10073-mldsa-ed25519 into _CONSTRUCTIONS and registers its
+# self-test here (B3) makes is_algorithm_implemented() start reporting it as
+# implemented with no change to any fixture or caller -- the
+# capability-gated serving fixtures this PR (B2) adds read exactly this
+# function.
+_CONSTRUCTION_SELF_TESTS: dict[str, Callable[[], bool]] = {}
+
+_capability_cache: dict[str, bool] = {}
+
+
+def is_algorithm_implemented(algorithm: str) -> bool:
+    """True if `algorithm` is a registered name whose construction this
+    runtime can actually run, per the self-test of RFC-0033 §4.5. Memoized:
+    a self-test (when one exists) runs at most once per process."""
+    cached = _capability_cache.get(algorithm)
+    if cached is not None:
+        return cached
+    row = REGISTRY.get(algorithm)
+    if row is None or row["construction"] not in _CONSTRUCTIONS:
+        result = False
+    else:
+        self_test = _CONSTRUCTION_SELF_TESTS.get(row["construction"])
+        result = bool(self_test()) if self_test is not None else True
+    _capability_cache[algorithm] = result
+    return result
+
 
 REGISTRY: dict[str, dict] = {
     "EdDSA": {
