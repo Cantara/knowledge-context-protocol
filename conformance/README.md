@@ -225,6 +225,19 @@ Each scenario is a directory under `fixtures/serving/<scenario-name>/` containin
     `signature_tier`, never in `reads` (a fixture whose `reads` would differ between a
     supporting and a non-supporting runner tests two different things and should be
     two fixtures).
+  - `if_unsupported_runner_family` (optional, `"cli" | "bridge"`, added 2026-12-09) —
+    which runner family `if_unsupported` describes; absent means every family (the
+    original, still-default meaning). A capability gap can have two different correct
+    answers: the CLI's own pin/origin logic (§6.5) is CLI-only, so an unsupporting
+    runtime can make the CLI refuse while every bridge — no pin concept, so it falls
+    back to an independently-valid top-level candidate instead — still succeeds, or vice
+    versa. One shared `if_unsupported` block can't hold both answers, so a runner
+    outside the named family ignores `if_unsupported` entirely and is held to the main
+    expectation instead, regardless of its own capability support. See
+    `ml-dsa-65-ed25519-dual-signed-trusted/expected.json`'s `_note` below for the fixture
+    that needed this and why; all seven `requires`/`if_unsupported` consumers (the CLI's
+    and TypeScript bridge's standalone runner and test file, the Python bridge's
+    standalone runner and test file, and Java's `ServingConformanceTest`) read it.
 
   All three fields are optional and absent from every fixture already committed
   before this PR and from every fixture this PR adds; omitting them means exactly
@@ -587,6 +600,73 @@ signature either way) and carries no `requires`. Each bridge's and the CLI's own
 (not just the standalone runner scripts) now read `requires`/`if_unsupported` and
 substitute `if_unsupported`'s `server_startup`/`signature_tier` when a required
 capability is missing — `reads` is never substituted, per the schema's own rule.
+
+### New fixtures, 2026-12-09 (PR B9 — pin, real dual signing, cross-language roundtrip)
+
+Three gaps remained after B2–B7 landed the registry row, per-language verification,
+the signer, and the quantum-safe pin itself — each confirmed, before this PR, to have
+no existing `fixtures/serving/` coverage:
+
+- **`quantum-safe-pin-refusal`** — RFC-0033 §6.2–§6.4's pin, live at the serving
+  layer for the first time. `trusted-keys.yaml` scopes both an `EdDSA` entry (the
+  exact, already-verified key/signature pair reused byte-identical from
+  `clean-signed/`) and an `ML-DSA-65-Ed25519` entry (a real, validly-shaped key from
+  `ml-dsa-65-ed25519-hybrid-only/`'s own vector, never used to sign) to the same
+  origin. The manifest's only real signature is the `EdDSA` one — exactly §6.4's
+  "`EdDSA` only, from an allowlisted key whose scope covers the origin" row: `failed`,
+  never demoted to `known`. This is the first fixture to need a manifest `origin` other
+  than `"unknown"` (render.ts's `originIsPinned`/`originIsQuantumSafePinned` special-case
+  `"unknown"` to never match a `scope`, so no earlier fixture could reach scope pinning
+  at all) and the first to need a capability split not along algorithm support but along
+  *runner family*: scope pinning is implemented nowhere but the renderer (§6.5). Both
+  additions are schema extensions, CLI-only, and additive:
+  - `origin` (optional string, default `"unknown"` — unchanged default behavior):
+    asserted to `renderManifest`/`kcp render`'s `--origin`. The three bridges have no
+    origin/scope concept and ignore this field.
+  - `requires: ["pin:<name>"]`: a new capability *kind* (`requires` already supported
+    `"signature:<algorithm>"`, RFC-0032/0033). The CLI's own `hasRequiredCapabilities`
+    (`conformance/runners/cli/serving_conformance_runner.ts`,
+    `cli/src/serving-conformance.test.ts`) treats every `"pin:..."` capability as
+    unconditionally present — it is a statement of which runner family the fixture's
+    main expectation targets, not a capability that runtime might someday gain. The
+    three bridges' own copies of `hasRequiredCapabilities` are **unchanged**: their
+    existing `kind === "signature"` check is already `false` for `"pin:..."`, so they
+    fall through to `if_unsupported` with no code change on their side at all.
+- **`ml-dsa-65-ed25519-dual-signed-trusted`** — a dual envelope produced for real by
+  `kcp sign --key <ed25519 PEM> --key-id ... --additional-key <kcp keygen
+  ML-DSA-65-Ed25519 key> --additional-key-id ...` (PR B6b), not hand-assembled JSON,
+  over the byte-identical `clean-signed/` manifest. Contrast with the pre-existing
+  `ml-dsa-65-ed25519-dual-additional-unsupported/`, whose additional candidate has no
+  allowlist standing by design: here both candidates are genuine, verify, and are
+  allowlisted and scoped to the same origin, so the hybrid entry's scope quantum-safe
+  pins the origin (§6.2) and the verified, standing, quantum-safe candidate — not the
+  independently-trusted top-level `EdDSA` one — determines the tier (§5.4's revised
+  rule). Two more CLI-only optional fields, read the same way `origin` is (bridges
+  ignore them; their `SignatureStatus` has no equivalent), assert the render output
+  RFC-0033 §9 specifies directly, rather than only the tier every runner can observe:
+  `trust_quantum_safe_pinned` (checked against `trust.quantum_safe_pinned`) and
+  `trust_signature_algorithm` (checked against `trust.signature.algorithm`). On an
+  unsupporting runtime, this fixture's `if_unsupported` targets the CLI only
+  (`if_unsupported_runner_family: "cli"`, added 2026-12-09 — see "Serving
+  conformance" above and the fixture's own `_note` for why: every bridge keeps
+  succeeding via the top-level `EdDSA` candidate regardless of ML-DSA support,
+  since bridges have no pin/origin concept to make them refuse).
+- **`ml-dsa-65-ed25519-cross-language-roundtrip`** — Track B's single most important
+  cross-language proof point, and the one gap B3–B5 each individually left open: every
+  prior hybrid test verified either a hand-built vector or a signature made by that
+  *same* language's own signing code. This fixture's `knowledge.yaml.sig` is a real
+  `kcp keygen --algorithm ML-DSA-65-Ed25519` + `kcp sign` hybrid-only signature (the
+  CLI's TypeScript signer), handed to the Python bridge's and the Java bridge's own,
+  independent verifiers (not just the CLI's/TypeScript bridge's shared module) through
+  this same conformance harness. All four runners decode the identical 2005-byte
+  composite SPKI and 3373-byte composite signature, run the two-call AND (RFC-0033
+  §4.2), and agree: `trusted`, `ok`, served.
+
+All three were run, before being committed, against all four gated runners exactly as
+RFC-0033 left them after PRs B2–B7 (plus B6b): 28/28 scenarios green identically on the
+TypeScript bridge, the standalone CLI runner, Python, and Java (`ServingConformanceTest`,
+via `mvn test -Dtest=ServingConformanceTest`). No pre-existing fixture was changed; no
+RFC/SPEC text was touched (`refreshContentHashes()` was not needed).
 
 ### `vectors/signature/*.json` — function-level signature vectors
 

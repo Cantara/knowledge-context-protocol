@@ -80,7 +80,23 @@ def test_serving_scenario(scenario_dir: Path):
     keys_path = scenario_dir / "trusted-keys.yaml"
     raw_expected = json.loads((scenario_dir / "expected.json").read_text())
     if_unsupported = raw_expected.get("if_unsupported")
-    if not _has_required_capabilities(raw_expected.get("requires")) and if_unsupported is not None:
+    # Added 2026-12-09: `if_unsupported_runner_family` ("cli" or "bridge",
+    # absent = every family) says which runner family `if_unsupported`
+    # describes. A capability gap can have two different correct answers
+    # (the CLI's pin/origin logic, RFC-0033 §6.5, is CLI-only, so an
+    # unsupporting runtime can refuse for the CLI while every bridge, having
+    # no pin concept, still succeeds via a top-level fallback candidate, or
+    # vice versa) — a runner outside the named family ignores
+    # `if_unsupported` and stays on the main expectation regardless of its
+    # own capability support. See ml-dsa-65-ed25519-dual-signed-trusted's
+    # expected.json `_note` for the motivating case.
+    family = raw_expected.get("if_unsupported_runner_family")
+    applies_to_this_family = family is None or family == "bridge"
+    if (
+        applies_to_this_family
+        and not _has_required_capabilities(raw_expected.get("requires"))
+        and if_unsupported is not None
+    ):
         # if_unsupported may differ from the main expectation only in
         # server_startup and signature_tier (conformance/README.md); apply it
         # as an explicit override, not a naive merge, so an absent

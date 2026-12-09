@@ -98,7 +98,15 @@ def run_scenario(dir_path: Path) -> None:
     keys_path = dir_path / "trusted-keys.yaml"
     raw_expected = json.loads((dir_path / "expected.json").read_text())
     if_unsupported = raw_expected.get("if_unsupported")
-    if not has_required_capabilities(raw_expected.get("requires")) and if_unsupported is not None:
+    # Added 2026-12-09. See bridge/python/tests/test_serving_conformance.py's
+    # comment on the same field.
+    family = raw_expected.get("if_unsupported_runner_family")
+    applies_to_this_family = family is None or family == "bridge"
+    if (
+        applies_to_this_family
+        and not has_required_capabilities(raw_expected.get("requires"))
+        and if_unsupported is not None
+    ):
         expected = dict(raw_expected)
         expected["server_startup"] = if_unsupported["server_startup"]
         if "signature_tier" in if_unsupported:

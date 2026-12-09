@@ -68,16 +68,53 @@ interface ExpectedServing {
    *  "absent" maps to "unsigned". */
   signature_tier?: "trusted" | "known" | "unsigned";
   /** RFC-0032 PR A2 schema, first used by RFC-0033 (PR B2). See
-   *  conformance/README.md "Serving conformance". */
+   *  conformance/README.md "Serving conformance". A `"pin:<name>"`
+   *  capability (added by PR B9, see `hasRequiredCapabilities` below) is
+   *  CLI-only: RFC-0033 §6.5 says scope pinning is implemented nowhere
+   *  else, so it is never a "not yet" gap the three bridges will close —
+   *  a fixture that `requires` it always routes them to `if_unsupported`. */
   requires?: string[];
   if_unsupported?: { server_startup: "ok" | "refused"; signature_tier?: "trusted" | "known" | "unsigned" };
+  /** Added 2026-12-09. See cli/src/serving-conformance.test.ts's doc comment
+   *  and ml-dsa-65-ed25519-dual-signed-trusted/expected.json's `_note`. */
+  if_unsupported_runner_family?: "cli" | "bridge";
+  /** PR B9: the origin asserted to `renderManifest` (RFC-0018 §4.1's
+   *  `--origin`, "asserted" evidence), instead of this runner's previous
+   *  hardcoded `"unknown"`. Default unchanged ("unknown", which — per
+   *  render.ts's `originIsPinned`/`originIsQuantumSafePinned` — can never
+   *  match a `scope`, so no fixture before PR B9 could exercise scope
+   *  pinning at all). Only the CLI takes an origin; the three bridges
+   *  have no concept of it and ignore this field entirely. */
+  origin?: string;
+  /** PR B9: optional, CLI-only (RFC-0033 §9's `trust.quantum_safe_pinned`
+   *  — a field only `kcp render`'s output has; none of the three bridges'
+   *  `SignatureStatus` exposes it, by the same §6.5 scoping as `origin`
+   *  above). Checked against the rendered `trust.quantum_safe_pinned`. */
+  trust_quantum_safe_pinned?: boolean;
+  /** PR B9: optional, CLI-only — RFC-0033 §5.4's determining candidate,
+   *  checked against the rendered `trust.signature.algorithm`. */
+  trust_signature_algorithm?: string;
   _note?: string;
 }
 
+/**
+ * `requires: ["signature:<name>", ...]` is RFC-0032/0033's existing
+ * algorithm-capability gate (`isAlgorithmImplemented`'s self-test, RFC-0033
+ * §4.5). PR B9 adds `"pin:<name>"`: not a capability this runtime might
+ * someday gain, but a statement of which runner family this fixture's main
+ * expectation is written for. The CLI (`kcp render`) is the one place in
+ * this repository that implements scope pinning at all (RFC-0033 §6.5) —
+ * so for the CLI, every `pin:` capability is unconditionally present; for a
+ * bridge (whose own copy of `hasRequiredCapabilities` is NOT changed by
+ * this PR), `kind === "signature"` is false for `"pin:..."`, so the
+ * `.every()` already yields `false` with no code change there at all, and
+ * such a fixture's bridges fall straight through to `if_unsupported`.
+ */
 function hasRequiredCapabilities(requires: string[] | undefined): boolean {
   if (!requires) return true;
   return requires.every((cap) => {
     const [kind, name] = cap.split(":", 2);
+    if (kind === "pin") return true; // CLI-only capability — see doc comment above
     return kind === "signature" && isAlgorithmImplemented(name);
   });
 }
@@ -109,8 +146,10 @@ function runScenario(dir: string): void {
   const manifestPath = join(dir, "knowledge.yaml");
   const keysPath = join(dir, "trusted-keys.yaml");
   const raw: ExpectedServing = JSON.parse(readFileSync(join(dir, "expected.json"), "utf-8"));
+  const appliesToThisFamily =
+    raw.if_unsupported_runner_family === undefined || raw.if_unsupported_runner_family === "cli";
   const expected: ExpectedServing =
-    hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
+    !appliesToThisFamily || hasRequiredCapabilities(raw.requires) || !raw.if_unsupported
       ? raw
       : { ...raw, server_startup: raw.if_unsupported.server_startup, signature_tier: raw.if_unsupported.signature_tier };
   const failures: string[] = [];
@@ -118,7 +157,7 @@ function runScenario(dir: string): void {
   const result = renderManifest({
     manifestPath,
     keysPath: existsSync(keysPath) ? keysPath : undefined,
-    origin: "unknown",
+    origin: raw.origin ?? "unknown",
   });
   const startup: "ok" | "refused" = result.ok ? "ok" : "refused";
 
@@ -132,7 +171,10 @@ function runScenario(dir: string): void {
   if (startup === "ok" && expected.server_startup === "ok" && result.ok) {
     const doc = yaml.load(result.text) as {
       units?: Array<Record<string, unknown>>;
-      trust?: { signature?: { status?: string } };
+      trust?: {
+        signature?: { status?: string; algorithm?: string };
+        quantum_safe_pinned?: boolean;
+      };
     };
 
     if (expected.signature_tier !== undefined) {
@@ -142,6 +184,20 @@ function runScenario(dir: string): void {
         failures.push(
           `signature_tier: expected ${expected.signature_tier}, got ${tier} (trust.signature.status: ${status})`
         );
+      }
+    }
+
+    if (raw.trust_quantum_safe_pinned !== undefined) {
+      const got = doc.trust?.quantum_safe_pinned;
+      if (got !== raw.trust_quantum_safe_pinned) {
+        failures.push(`trust_quantum_safe_pinned: expected ${raw.trust_quantum_safe_pinned}, got ${got}`);
+      }
+    }
+
+    if (raw.trust_signature_algorithm !== undefined) {
+      const got = doc.trust?.signature?.algorithm;
+      if (got !== raw.trust_signature_algorithm) {
+        failures.push(`trust_signature_algorithm: expected ${raw.trust_signature_algorithm}, got ${got}`);
       }
     }
 
